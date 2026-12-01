@@ -429,7 +429,7 @@ func TestStore_EndpointPausePersistence(t *testing.T) {
 	if err := store.PauseEndpoint(testEndpoint.Key(), time.Now()); err == nil {
 		t.Error("expected an error")
 	}
-	if err := store.ResumeEndpoint(testEndpoint.Key()); err == nil {
+	if _, err := store.ResumeEndpoint(testEndpoint.Key()); err == nil {
 		t.Error("expected an error")
 	}
 	if _, err := store.IsEndpointPaused(testEndpoint.Key()); err == nil {

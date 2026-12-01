@@ -572,10 +572,17 @@ func (s *Store) PauseEndpoint(key string, timestamp time.Time) error {
 	return err
 }
 
-// ResumeEndpoint removes the paused mark of the endpoint with the given key
-func (s *Store) ResumeEndpoint(key string) error {
-	_, err := s.db.Exec("DELETE FROM endpoint_pauses WHERE endpoint_key = $1", key)
-	return err
+// ResumeEndpoint removes the paused mark of the endpoint with the given key and returns whether the endpoint was paused
+func (s *Store) ResumeEndpoint(key string) (bool, error) {
+	result, err := s.db.Exec("DELETE FROM endpoint_pauses WHERE endpoint_key = $1", key)
+	if err != nil {
+		return false, err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rowsAffected > 0, nil
 }
 
 // IsEndpointPaused returns whether the endpoint with the given key is paused

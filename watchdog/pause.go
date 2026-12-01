@@ -30,6 +30,22 @@ func IsEndpointPaused(cfg *config.Config, key string) bool {
 	return paused
 }
 
+// ResumeEndpoint removes the paused mark of the endpoint with the given key and returns whether the endpoint was
+// paused.
+//
+// Only if the endpoint was actually paused is it marked as resumed, so that resuming an endpoint that is not paused
+// does not restart the heartbeat interval of an external endpoint.
+func ResumeEndpoint(key string) (bool, error) {
+	wasPaused, err := store.Get().ResumeEndpoint(key)
+	if err != nil {
+		return false, err
+	}
+	if wasPaused {
+		MarkEndpointAsResumed(key)
+	}
+	return wasPaused, nil
+}
+
 // MarkEndpointAsResumed records that the endpoint with the given key has just been resumed
 func MarkEndpointAsResumed(key string) {
 	lastResumeTimestamps.Store(key, time.Now())

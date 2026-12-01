@@ -339,12 +339,15 @@ func (s *Store) PauseEndpoint(key string, timestamp time.Time) error {
 	return nil
 }
 
-// ResumeEndpoint removes the paused mark of the endpoint with the given key
-func (s *Store) ResumeEndpoint(key string) error {
+// ResumeEndpoint removes the paused mark of the endpoint with the given key and returns whether the endpoint was paused
+func (s *Store) ResumeEndpoint(key string) (bool, error) {
 	s.Lock()
 	defer s.Unlock()
+	if _, exists := s.pausedEndpoints[key]; !exists {
+		return false, nil
+	}
 	delete(s.pausedEndpoints, key)
-	return nil
+	return true, nil
 }
 
 // IsEndpointPaused returns whether the endpoint with the given key is paused

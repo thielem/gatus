@@ -81,9 +81,9 @@ type Store interface {
 	// The pause state of an endpoint is removed by DeleteAllEndpointStatusesNotInKeys if its key is not provided
 	PauseEndpoint(key string, timestamp time.Time) error
 
-	// ResumeEndpoint removes the paused mark of the endpoint with the given key.
-	// Resuming an endpoint that is not paused does nothing.
-	ResumeEndpoint(key string) error
+	// ResumeEndpoint removes the paused mark of the endpoint with the given key and returns whether the endpoint was
+	// paused. Resuming an endpoint that is not paused does nothing and returns false.
+	ResumeEndpoint(key string) (bool, error)
 
 	// IsEndpointPaused returns whether the endpoint with the given key is paused
 	IsEndpointPaused(key string) (bool, error)

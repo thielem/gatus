@@ -605,12 +605,16 @@ func TestStore_PauseAndResumeEndpoint(t *testing.T) {
 				t.Errorf("expected paused endpoint to have been paused at %s, got %s", pausedAt, pausedEndpoints[firstKey])
 			}
 			// Resume
-			if err := scenario.Store.ResumeEndpoint(firstKey); err != nil {
-				t.Fatal("expected no error, got", err.Error())
+			if wasPaused, err := scenario.Store.ResumeEndpoint(firstKey); err != nil || !wasPaused {
+				t.Fatalf("expected resumed endpoint to have been paused, got wasPaused=%v and err=%v", wasPaused, err)
 			}
-			// Resuming an endpoint that is not paused does nothing
-			if err := scenario.Store.ResumeEndpoint(secondKey); err != nil {
-				t.Fatal("expected no error, got", err.Error())
+			// Resuming an endpoint that is no longer paused does nothing
+			if wasPaused, err := scenario.Store.ResumeEndpoint(firstKey); err != nil || wasPaused {
+				t.Fatalf("expected endpoint not to have been paused anymore, got wasPaused=%v and err=%v", wasPaused, err)
+			}
+			// Resuming an endpoint that was never paused does nothing
+			if wasPaused, err := scenario.Store.ResumeEndpoint(secondKey); err != nil || wasPaused {
+				t.Fatalf("expected endpoint not to have been paused, got wasPaused=%v and err=%v", wasPaused, err)
 			}
 			if paused, _ := scenario.Store.IsEndpointPaused(firstKey); paused {
 				t.Fatal("expected endpoint not to be paused after having been resumed")

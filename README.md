@@ -3064,7 +3064,12 @@ While an endpoint is paused:
 Once an external endpoint using [heartbeat](#external-endpoints) is resumed, its heartbeat interval starts over.
 
 Pause states are persisted in the configured [storage](#storage), so they survive restarts and configuration reloads
-when using `sqlite` or `postgres` (with the `memory` storage type, they are lost on restart and reload, like everything else).
+when using `sqlite` or `postgres`.
+
+> ⚠️ With the `memory` storage type (the default), pause states are lost whenever Gatus restarts **or reloads its
+> configuration**, like all other data, and every endpoint is monitored again. If pause states must be reliable, use
+> `sqlite` or `postgres`, or pause the endpoints again after each restart or reload.
+
 The pause state of an endpoint that is removed from the configuration is deleted along with its other data.
 If the `control-api` configuration is removed, pause states are kept in the storage but ignored.
 

@@ -68,13 +68,16 @@ func ResumeEndpoint(cfg *config.Config) fiber.Handler {
 		if !found {
 			return c.Status(404).SendString("not found")
 		}
-		if err := store.Get().ResumeEndpoint(key); err != nil {
+		wasPaused, err := watchdog.ResumeEndpoint(key)
+		if err != nil {
 			logr.Errorf("[api.ResumeEndpoint] Failed to resume endpoint with key=%s: %s", key, err.Error())
 			return c.Status(500).SendString(err.Error())
 		}
-		watchdog.MarkEndpointAsResumed(key)
-		logr.Infof("[api.ResumeEndpoint] Resumed endpoint with key=%s", key)
-		_ = cache.DeleteKeysByPattern("endpoint-status-*")
+		// Resuming an endpoint that is not paused does nothing
+		if wasPaused {
+			logr.Infof("[api.ResumeEndpoint] Resumed endpoint with key=%s", key)
+			_ = cache.DeleteKeysByPattern("endpoint-status-*")
+		}
 		return sendEndpointPauseState(c, key)
 	}
 }
