@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: Pushover emergency priority (priority=2 with retry and expire).
+
 package pushover
 
 import (
