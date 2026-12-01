@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+
 package memory
 
 import (
@@ -23,6 +25,8 @@ type Store struct {
 	endpointCache *gocache.Cache // Cache for endpoint statuses
 	suiteCache    *gocache.Cache // Cache for suite statuses
 
+	pausedEndpoints map[string]time.Time // Keys of paused endpoints mapped to the time at which they were paused
+
 	maximumNumberOfResults int // maximum number of results that an endpoint can have
 	maximumNumberOfEvents  int // maximum number of events that an endpoint can have
 }
@@ -35,6 +39,7 @@ func NewStore(maximumNumberOfResults, maximumNumberOfEvents int) (*Store, error)
 	store := &Store{
 		endpointCache:          gocache.NewCache().WithMaxSize(gocache.NoMaxSize),
 		suiteCache:             gocache.NewCache().WithMaxSize(gocache.NoMaxSize),
+		pausedEndpoints:        make(map[string]time.Time),
 		maximumNumberOfResults: maximumNumberOfResults,
 		maximumNumberOfEvents:  maximumNumberOfEvents,
 	}
@@ -234,8 +239,15 @@ func (s *Store) InsertSuiteResult(su *suite.Suite, result *suite.Result) error {
 	return nil
 }
 
-// DeleteAllEndpointStatusesNotInKeys removes all Status that are not within the keys provided
+// DeleteAllEndpointStatusesNotInKeys removes all Status (and pause states) that are not within the keys provided
 func (s *Store) DeleteAllEndpointStatusesNotInKeys(keys []string) int {
+	s.Lock()
+	for pausedKey := range s.pausedEndpoints {
+		if !slices.Contains(keys, pausedKey) {
+			delete(s.pausedEndpoints, pausedKey)
+		}
+	}
+	s.Unlock()
 	var keysToDelete []string
 	for _, existingKey := range s.endpointCache.GetKeysByPattern("*", 0) {
 		shouldDelete := !slices.Contains(keys, existingKey)
@@ -315,10 +327,55 @@ func (s *Store) HasEndpointStatusNewerThan(key string, timestamp time.Time) (boo
 	return false, nil
 }
 
+// PauseEndpoint marks the endpoint with the given key as paused since the provided timestamp
+//
+// Note that the in-memory store does not persist the pause state across restarts or configuration reloads
+func (s *Store) PauseEndpoint(key string, timestamp time.Time) error {
+	s.Lock()
+	defer s.Unlock()
+	if _, exists := s.pausedEndpoints[key]; !exists {
+		s.pausedEndpoints[key] = timestamp
+	}
+	return nil
+}
+
+// ResumeEndpoint removes the paused mark of the endpoint with the given key and returns whether the endpoint was paused
+func (s *Store) ResumeEndpoint(key string) (bool, error) {
+	s.Lock()
+	defer s.Unlock()
+	if _, exists := s.pausedEndpoints[key]; !exists {
+		return false, nil
+	}
+	delete(s.pausedEndpoints, key)
+	return true, nil
+}
+
+// IsEndpointPaused returns whether the endpoint with the given key is paused
+func (s *Store) IsEndpointPaused(key string) (bool, error) {
+	s.RLock()
+	defer s.RUnlock()
+	_, exists := s.pausedEndpoints[key]
+	return exists, nil
+}
+
+// GetPausedEndpoints returns the keys of all paused endpoints, mapped to the time at which they were paused
+func (s *Store) GetPausedEndpoints() (map[string]time.Time, error) {
+	s.RLock()
+	defer s.RUnlock()
+	pausedEndpoints := make(map[string]time.Time, len(s.pausedEndpoints))
+	for k, v := range s.pausedEndpoints {
+		pausedEndpoints[k] = v
+	}
+	return pausedEndpoints, nil
+}
+
 // Clear deletes everything from the store
 func (s *Store) Clear() {
 	s.endpointCache.Clear()
 	s.suiteCache.Clear()
+	s.Lock()
+	s.pausedEndpoints = make(map[string]time.Time)
+	s.Unlock()
 }
 
 // Save persists the cache to the store file

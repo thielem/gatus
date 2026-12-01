@@ -570,6 +570,76 @@ func TestStore_DeleteAllEndpointStatusesNotInKeys(t *testing.T) {
 	}
 }
 
+func TestStore_PauseAndResumeEndpoint(t *testing.T) {
+	scenarios := initStoresAndBaseScenarios(t, "TestStore_PauseAndResumeEndpoint")
+	defer cleanUp(scenarios)
+	firstKey, secondKey := "group_endpoint-1", "group_endpoint-2"
+	for _, scenario := range scenarios {
+		t.Run(scenario.Name, func(t *testing.T) {
+			if paused, err := scenario.Store.IsEndpointPaused(firstKey); err != nil || paused {
+				t.Fatalf("expected endpoint not to be paused, got paused=%v and err=%v", paused, err)
+			}
+			pausedAt := time.Now().Add(-time.Minute).Truncate(time.Second)
+			// Pausing an endpoint that has no results yet must work
+			if err := scenario.Store.PauseEndpoint(firstKey, pausedAt); err != nil {
+				t.Fatal("expected no error, got", err.Error())
+			}
+			// Pausing an endpoint that is already paused must keep the original timestamp
+			if err := scenario.Store.PauseEndpoint(firstKey, time.Now()); err != nil {
+				t.Fatal("expected no error, got", err.Error())
+			}
+			if paused, err := scenario.Store.IsEndpointPaused(firstKey); err != nil || !paused {
+				t.Fatalf("expected endpoint to be paused, got paused=%v and err=%v", paused, err)
+			}
+			if paused, _ := scenario.Store.IsEndpointPaused(secondKey); paused {
+				t.Fatal("expected other endpoint not to be paused")
+			}
+			pausedEndpoints, err := scenario.Store.GetPausedEndpoints()
+			if err != nil {
+				t.Fatal("expected no error, got", err.Error())
+			}
+			if len(pausedEndpoints) != 1 {
+				t.Fatalf("expected 1 paused endpoint, got %d", len(pausedEndpoints))
+			}
+			if !pausedEndpoints[firstKey].Equal(pausedAt) {
+				t.Errorf("expected paused endpoint to have been paused at %s, got %s", pausedAt, pausedEndpoints[firstKey])
+			}
+			// Resume
+			if wasPaused, err := scenario.Store.ResumeEndpoint(firstKey); err != nil || !wasPaused {
+				t.Fatalf("expected resumed endpoint to have been paused, got wasPaused=%v and err=%v", wasPaused, err)
+			}
+			// Resuming an endpoint that is no longer paused does nothing
+			if wasPaused, err := scenario.Store.ResumeEndpoint(firstKey); err != nil || wasPaused {
+				t.Fatalf("expected endpoint not to have been paused anymore, got wasPaused=%v and err=%v", wasPaused, err)
+			}
+			// Resuming an endpoint that was never paused does nothing
+			if wasPaused, err := scenario.Store.ResumeEndpoint(secondKey); err != nil || wasPaused {
+				t.Fatalf("expected endpoint not to have been paused, got wasPaused=%v and err=%v", wasPaused, err)
+			}
+			if paused, _ := scenario.Store.IsEndpointPaused(firstKey); paused {
+				t.Fatal("expected endpoint not to be paused after having been resumed")
+			}
+			if pausedEndpoints, _ = scenario.Store.GetPausedEndpoints(); len(pausedEndpoints) != 0 {
+				t.Fatalf("expected no paused endpoint, got %d", len(pausedEndpoints))
+			}
+			// Pause states of endpoints that are no longer configured must be removed
+			_ = scenario.Store.PauseEndpoint(firstKey, pausedAt)
+			_ = scenario.Store.PauseEndpoint(secondKey, pausedAt)
+			scenario.Store.DeleteAllEndpointStatusesNotInKeys([]string{secondKey})
+			if pausedEndpoints, _ = scenario.Store.GetPausedEndpoints(); len(pausedEndpoints) != 1 {
+				t.Fatalf("expected 1 paused endpoint, got %d", len(pausedEndpoints))
+			}
+			if _, exists := pausedEndpoints[secondKey]; !exists {
+				t.Error("expected the pause state of the configured endpoint to be kept")
+			}
+			scenario.Store.Clear()
+			if pausedEndpoints, _ = scenario.Store.GetPausedEndpoints(); len(pausedEndpoints) != 0 {
+				t.Fatalf("expected no paused endpoint after clear, got %d", len(pausedEndpoints))
+			}
+		})
+	}
+}
+
 func TestGet(t *testing.T) {
 	store := Get()
 	if store == nil {

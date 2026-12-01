@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+
 package api
 
 import (
@@ -87,6 +89,13 @@ func (a *API) createRouter(cfg *config.Config) *fiber.App {
 	unprotectedAPIRouter.Get("/v1/endpoints/:key/response-times/:duration/history", ResponseTimeHistory)
 	// This endpoint requires authz with bearer token, so technically it is protected
 	unprotectedAPIRouter.Post("/v1/endpoints/:key/external", CreateExternalEndpointResult(cfg))
+	// Control API routes are only registered if the control API is configured, and require authz with bearer token
+	if cfg.ControlAPI != nil {
+		controlAPIAuthorization := ControlAPIAuthorization(cfg)
+		unprotectedAPIRouter.Get("/v1/endpoints/paused", controlAPIAuthorization, PausedEndpoints)
+		unprotectedAPIRouter.Post("/v1/endpoints/:key/pause", controlAPIAuthorization, PauseEndpoint(cfg))
+		unprotectedAPIRouter.Post("/v1/endpoints/:key/resume", controlAPIAuthorization, ResumeEndpoint(cfg))
+	}
 	// SPA
 	app.Get("/", SinglePageApplication(cfg.UI))
 	app.Get("/endpoints/:key", SinglePageApplication(cfg.UI))

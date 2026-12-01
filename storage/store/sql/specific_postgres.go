@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+
 package sql
 
 func (s *Store) createPostgresSchema() error {
@@ -105,6 +107,16 @@ func (s *Store) createPostgresSchema() error {
 		    resolve_key		              TEXT      NOT NULL,
 			number_of_successes_in_a_row  INTEGER   NOT NULL,
 			UNIQUE(endpoint_id, configuration_checksum)
+		)
+	`)
+	if err != nil {
+		return err
+	}
+	// Not referencing endpoints(endpoint_id), because an endpoint can be paused before its first result is stored
+	_, err = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS endpoint_pauses (
+			endpoint_key  TEXT      PRIMARY KEY,
+			paused_at     TIMESTAMP NOT NULL
 		)
 	`)
 	if err != nil {

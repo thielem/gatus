@@ -108,6 +108,8 @@ Have any feedback or questions? [Create a discussion](https://github.com/TwiN/ga
   - [Metrics](#metrics)
     - [Custom Labels](#custom-labels)
   - [Connectivity](#connectivity)
+  - [Control API](#control-api)
+    - [Pausing and resuming endpoints](#pausing-and-resuming-endpoints)
   - [Remote instances (EXPERIMENTAL)](#remote-instances-experimental)
 - [Deployment](#deployment)
   - [Docker](#docker)
@@ -265,6 +267,7 @@ If you want to test it locally, see [Docker](#docker).
 | `web`                        | [Web configuration](#web).                                                                                                               | `{}`          |
 | `ui`                         | [UI configuration](#ui).                                                                                                                 | `{}`          |
 | `maintenance`                | [Maintenance configuration](#maintenance).                                                                                               | `{}`          |
+| `control-api`                | [Control API configuration](#control-api).                                                                                               | `{}`          |
 
 If you want more verbose logging, you may set the `GATUS_LOG_LEVEL` environment variable to `DEBUG`.
 Conversely, if you want less verbose logging, you can set the aforementioned environment variable to `WARN`, `ERROR` or `FATAL`.
@@ -3007,6 +3010,70 @@ connectivity:
 ```
 
 
+### Control API
+| Parameter           | Description                                                                         | Default       |
+|:--------------------|:------------------------------------------------------------------------------------|:--------------|
+| `control-api`       | Control API configuration. The control API is disabled unless this is configured.   | `{}`          |
+| `control-api.token` | Bearer token required in the `Authorization` header of every control API request.   | Required `""` |
+
+The control API exposes routes that change the runtime state of Gatus without requiring a configuration reload.
+Unlike the rest of the API, these routes are never public: if `control-api` is not configured, the routes do not exist,
+and if it is configured, every request must provide the configured token as a bearer token, regardless of the
+[security](#security) configuration.
+
+```yaml
+control-api:
+  token: "${GATUS_CONTROL_API_TOKEN}"
+```
+
+Use a long, randomly generated token, and avoid exposing these routes to untrusted networks.
+
+
+#### Pausing and resuming endpoints
+Endpoints and external endpoints can be paused and resumed by key (`{group}_{name}`, see [API](#api)), e.g. while a
+dependency is known to be down or while a service is intentionally stopped. Pausing takes effect immediately, does not
+require a configuration reload, and does not affect any other endpoint.
+
+| Method | Path                               | Description                                                     |
+|:-------|:-----------------------------------|:----------------------------------------------------------------|
+| `POST` | `/api/v1/endpoints/{key}/pause`    | Pause the endpoint or external endpoint with the given key       |
+| `POST` | `/api/v1/endpoints/{key}/resume`   | Resume the endpoint or external endpoint with the given key      |
+| `GET`  | `/api/v1/endpoints/paused`         | List all paused endpoints                                       |
+
+```console
+$ curl -X POST -H "Authorization: Bearer $GATUS_CONTROL_API_TOKEN" https://status.example.org/api/v1/endpoints/core_blog-home/pause
+{"key":"core_blog-home","paused":true,"pausedAt":"2026-12-01T10:00:00Z"}
+$ curl -H "Authorization: Bearer $GATUS_CONTROL_API_TOKEN" https://status.example.org/api/v1/endpoints/paused
+[{"key":"core_blog-home","paused":true,"pausedAt":"2026-12-01T10:00:00Z"}]
+$ curl -X POST -H "Authorization: Bearer $GATUS_CONTROL_API_TOKEN" https://status.example.org/api/v1/endpoints/core_blog-home/resume
+{"key":"core_blog-home","paused":false}
+```
+
+Both `pause` and `resume` are idempotent: pausing an endpoint that is already paused keeps its original `pausedAt`, and
+resuming an endpoint that is not paused does nothing. Unknown keys return `404`, and a missing or invalid token returns `401`.
+
+While an endpoint is paused:
+- It is not evaluated, so no results are stored and no alerts are triggered, resolved or re-sent as reminders.
+  An evaluation that was already in progress when the endpoint was paused is discarded.
+- For external endpoints, pushed results are still accepted and stored, but they do not count towards the failure or
+  success thresholds of alerts, and missed heartbeats are not reported.
+- Alerts that were already triggered remain triggered (no resolved notification is sent). The success and failure
+  counters are left untouched, so once resumed, alerts are evaluated exactly as if the endpoint had never been paused.
+- `/api/v1/endpoints/statuses` and `/api/v1/endpoints/{key}/statuses` include `"paused": true` for the endpoint.
+
+Once an external endpoint using [heartbeat](#external-endpoints) is resumed, its heartbeat interval starts over.
+
+Pause states are persisted in the configured [storage](#storage), so they survive restarts and configuration reloads
+when using `sqlite` or `postgres`.
+
+> ⚠️ With the `memory` storage type (the default), pause states are lost whenever Gatus restarts **or reloads its
+> configuration**, like all other data, and every endpoint is monitored again. If pause states must be reliable, use
+> `sqlite` or `postgres`, or pause the endpoints again after each restart or reload.
+
+The pause state of an endpoint that is removed from the configuration is deleted along with its other data.
+If the `control-api` configuration is removed, pause states are kept in the storage but ignored.
+
+
 ### Remote instances (EXPERIMENTAL)
 This feature allows you to retrieve endpoint statuses from a remote Gatus instance.
 
@@ -3777,6 +3844,8 @@ Specific endpoints can also be queried by using the following pattern:
 Example: https://status.twin.sh/api/v1/endpoints/core_blog-home/statuses
 
 Gzip compression will be used if the `Accept-Encoding` HTTP header contains `gzip`.
+
+To pause and resume endpoints programmatically, see [Control API](#control-api).
 
 The API will return a JSON payload with the `Content-Type` response header set to `application/json`.
 No such header is required to query the API.

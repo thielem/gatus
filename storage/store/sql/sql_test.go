@@ -412,6 +412,36 @@ func TestStore_Persistence(t *testing.T) {
 	}
 }
 
+func TestStore_EndpointPausePersistence(t *testing.T) {
+	path := t.TempDir() + "/TestStore_EndpointPausePersistence.db"
+	store, _ := NewStore("sqlite", path, false, storage.DefaultMaximumNumberOfResults, storage.DefaultMaximumNumberOfEvents)
+	if err := store.PauseEndpoint(testEndpoint.Key(), time.Now()); err != nil {
+		t.Fatal("expected no error, got", err.Error())
+	}
+	store.Close()
+	store, _ = NewStore("sqlite", path, false, storage.DefaultMaximumNumberOfResults, storage.DefaultMaximumNumberOfEvents)
+	defer store.Close()
+	if paused, err := store.IsEndpointPaused(testEndpoint.Key()); err != nil || !paused {
+		t.Fatalf("expected endpoint to still be paused after re-opening the store, got paused=%v and err=%v", paused, err)
+	}
+	// Broken schema
+	_, _ = store.db.Exec("DROP TABLE endpoint_pauses")
+	if err := store.PauseEndpoint(testEndpoint.Key(), time.Now()); err == nil {
+		t.Error("expected an error")
+	}
+	if _, err := store.ResumeEndpoint(testEndpoint.Key()); err == nil {
+		t.Error("expected an error")
+	}
+	if _, err := store.IsEndpointPaused(testEndpoint.Key()); err == nil {
+		t.Error("expected an error")
+	}
+	if _, err := store.GetPausedEndpoints(); err == nil {
+		t.Error("expected an error")
+	}
+	// Must not panic
+	store.DeleteAllEndpointStatusesNotInKeys([]string{testEndpoint.Key()})
+}
+
 func TestStore_Save(t *testing.T) {
 	store, _ := NewStore("sqlite", t.TempDir()+"/TestStore_Save.db", false, storage.DefaultMaximumNumberOfResults, storage.DefaultMaximumNumberOfEvents)
 	defer store.Close()

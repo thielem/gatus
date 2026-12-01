@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+
 package endpoint
 
 import "github.com/TwiN/gatus/v5/config/key"
@@ -19,6 +21,9 @@ type Status struct {
 
 	// Events is a list of events
 	Events []*Event `json:"events,omitempty"`
+
+	// Paused is whether the endpoint has been paused through the control API
+	Paused bool `json:"paused,omitempty"`
 
 	// Uptime information on the endpoint's uptime
 	//

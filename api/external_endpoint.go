@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+
 package api
 
 import (
@@ -76,7 +78,9 @@ func CreateExternalEndpointResult(cfg *config.Config) fiber.Handler {
 			}
 		}
 		// Check if an alert should be triggered or resolved
-		if !cfg.Maintenance.IsUnderMaintenance() && !inEndpointMaintenanceWindow {
+		if watchdog.IsEndpointPaused(cfg, convertedEndpoint.Key()) {
+			logr.Debugf("[api.CreateExternalEndpointResult] Not handling alerting because external endpoint with key=%s is paused", convertedEndpoint.Key())
+		} else if !cfg.Maintenance.IsUnderMaintenance() && !inEndpointMaintenanceWindow {
 			watchdog.HandleAlerting(convertedEndpoint, result, cfg.Alerting)
 			// Sync the counters and the reminder clock back; LastReminderSent
 			// lives on the converted copy and would otherwise reset to zero on

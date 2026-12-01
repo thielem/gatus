@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+
 package config
 
 import (
@@ -18,6 +20,7 @@ import (
 	"github.com/TwiN/gatus/v5/client"
 	"github.com/TwiN/gatus/v5/config/announcement"
 	"github.com/TwiN/gatus/v5/config/connectivity"
+	"github.com/TwiN/gatus/v5/config/controlapi"
 	"github.com/TwiN/gatus/v5/config/endpoint"
 	"github.com/TwiN/gatus/v5/config/key"
 	"github.com/TwiN/gatus/v5/config/maintenance"
@@ -122,6 +125,10 @@ type Config struct {
 
 	// Announcements is the list of system-wide announcements
 	Announcements []*announcement.Announcement `yaml:"announcements,omitempty"`
+
+	// ControlAPI is the configuration for the control API (e.g. pausing/resuming endpoints)
+	// The control API is disabled if this is not set
+	ControlAPI *controlapi.Config `yaml:"control-api,omitempty"`
 
 	configPath      string    // path to the file or directory from which config was loaded
 	lastFileModTime time.Time // last modification time
@@ -330,6 +337,9 @@ func parseAndValidateConfigBytes(yamlBytes []byte) (config *Config, err error) {
 		if err := ValidateConnectivityConfig(config); err != nil {
 			return nil, err
 		}
+		if err := ValidateControlAPIConfig(config); err != nil {
+			return nil, err
+		}
 		if err := ValidateTunnelingConfig(config); err != nil {
 			return nil, err
 		}
@@ -352,6 +362,14 @@ func parseAndValidateConfigBytes(yamlBytes []byte) (config *Config, err error) {
 func ValidateConnectivityConfig(config *Config) error {
 	if config.Connectivity != nil {
 		return config.Connectivity.ValidateAndSetDefaults()
+	}
+	return nil
+}
+
+// ValidateControlAPIConfig validates the control API configuration
+func ValidateControlAPIConfig(config *Config) error {
+	if config.ControlAPI != nil {
+		return config.ControlAPI.ValidateAndSetDefaults()
 	}
 	return nil
 }

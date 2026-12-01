@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+
 package watchdog
 
 import (
@@ -33,6 +35,11 @@ func monitorEndpoint(ep *endpoint.Endpoint, cfg *config.Config, extraLabels []st
 }
 
 func executeEndpoint(ep *endpoint.Endpoint, cfg *config.Config, extraLabels []string) {
+	// If the endpoint is paused, skip the execution entirely
+	if IsEndpointPaused(cfg, ep.Key()) {
+		logr.Debugf("[watchdog.executeEndpoint] Endpoint is paused; skipping execution of group=%s; endpoint=%s; key=%s", ep.Group, ep.Name, ep.Key())
+		return
+	}
 	// Acquire semaphore to limit concurrent endpoint monitoring
 	if err := monitoringSemaphore.Acquire(ctx, 1); err != nil {
 		// Only fails if context is cancelled (during shutdown)
@@ -47,6 +54,11 @@ func executeEndpoint(ep *endpoint.Endpoint, cfg *config.Config, extraLabels []st
 	}
 	logr.Debugf("[watchdog.executeEndpoint] Monitoring group=%s; endpoint=%s; key=%s", ep.Group, ep.Name, ep.Key())
 	result := ep.EvaluateHealth()
+	// If the endpoint was paused while it was being evaluated, discard the result to avoid any alerting
+	if IsEndpointPaused(cfg, ep.Key()) {
+		logr.Infof("[watchdog.executeEndpoint] Endpoint was paused during execution; discarding result of group=%s; endpoint=%s; key=%s", ep.Group, ep.Name, ep.Key())
+		return
+	}
 	if cfg.Metrics {
 		metrics.PublishMetricsForEndpoint(ep, result, extraLabels)
 	}
