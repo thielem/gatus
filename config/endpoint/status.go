@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+
 package endpoint
 
 import "github.com/TwiN/gatus/v5/config/key"

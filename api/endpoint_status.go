@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+
 package api
 
 import (
