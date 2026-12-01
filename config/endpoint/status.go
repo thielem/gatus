@@ -20,6 +20,9 @@ type Status struct {
 	// Events is a list of events
 	Events []*Event `json:"events,omitempty"`
 
+	// Paused is whether the endpoint has been paused through the control API
+	Paused bool `json:"paused,omitempty"`
+
 	// Uptime information on the endpoint's uptime
 	//
 	// Used by the memory store.

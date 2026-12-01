@@ -380,9 +380,11 @@ func (s *Store) InsertEndpointResult(ep *endpoint.Endpoint, result *endpoint.Res
 	return err
 }
 
-// DeleteAllEndpointStatusesNotInKeys removes all rows owned by an endpoint whose key is not within the keys provided
+// DeleteAllEndpointStatusesNotInKeys removes all rows owned by an endpoint (including its pause state) whose key is
+// not within the keys provided
 func (s *Store) DeleteAllEndpointStatusesNotInKeys(keys []string) int {
 	logr.Debugf("[sql.DeleteAllEndpointStatusesNotInKeys] Called with %d keys", len(keys))
+	s.deleteAllEndpointPausesNotInKeys(keys)
 	var err error
 	var result sql.Result
 	if len(keys) == 0 {
@@ -561,9 +563,71 @@ func (s *Store) HasEndpointStatusNewerThan(key string, timestamp time.Time) (boo
 	return count > 0, nil
 }
 
+// PauseEndpoint marks the endpoint with the given key as paused since the provided timestamp.
+// Pausing an endpoint that is already paused does nothing (the original timestamp is kept).
+func (s *Store) PauseEndpoint(key string, timestamp time.Time) error {
+	_, err := s.db.Exec("INSERT INTO endpoint_pauses (endpoint_key, paused_at) VALUES ($1, $2) ON CONFLICT(endpoint_key) DO NOTHING", key, timestamp.UTC())
+	return err
+}
+
+// ResumeEndpoint removes the paused mark of the endpoint with the given key
+func (s *Store) ResumeEndpoint(key string) error {
+	_, err := s.db.Exec("DELETE FROM endpoint_pauses WHERE endpoint_key = $1", key)
+	return err
+}
+
+// IsEndpointPaused returns whether the endpoint with the given key is paused
+func (s *Store) IsEndpointPaused(key string) (bool, error) {
+	var count int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM endpoint_pauses WHERE endpoint_key = $1", key).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// GetPausedEndpoints returns the keys of all paused endpoints, mapped to the time at which they were paused
+func (s *Store) GetPausedEndpoints() (map[string]time.Time, error) {
+	rows, err := s.db.Query("SELECT endpoint_key, paused_at FROM endpoint_pauses")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	pausedEndpoints := make(map[string]time.Time)
+	for rows.Next() {
+		var key string
+		var pausedAt time.Time
+		if err = rows.Scan(&key, &pausedAt); err != nil {
+			return nil, err
+		}
+		pausedEndpoints[key] = pausedAt
+	}
+	return pausedEndpoints, rows.Err()
+}
+
+// deleteAllEndpointPausesNotInKeys removes the pause state of all endpoints whose key is not within the keys provided
+func (s *Store) deleteAllEndpointPausesNotInKeys(keys []string) {
+	var err error
+	if len(keys) == 0 {
+		_, err = s.db.Exec("DELETE FROM endpoint_pauses")
+	} else {
+		args := make([]interface{}, 0, len(keys))
+		query := "DELETE FROM endpoint_pauses WHERE endpoint_key NOT IN ("
+		for i := range keys {
+			query += fmt.Sprintf("$%d,", i+1)
+			args = append(args, keys[i])
+		}
+		query = query[:len(query)-1] + ")" // Remove the last comma and add the closing parenthesis
+		_, err = s.db.Exec(query, args...)
+	}
+	if err != nil {
+		logr.Errorf("[sql.deleteAllEndpointPausesNotInKeys] Failed to delete pause states that do not belong to any of keys=%v: %s", keys, err.Error())
+	}
+}
+
 // Clear deletes everything from the store
 func (s *Store) Clear() {
 	_, _ = s.db.Exec("DELETE FROM endpoints")
+	_, _ = s.db.Exec("DELETE FROM endpoint_pauses")
 	if s.writeThroughCache != nil {
 		_ = s.writeThroughCache.DeleteKeysByPattern("*")
 	}

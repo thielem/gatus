@@ -38,9 +38,16 @@ func executeExternalEndpointHeartbeat(ee *endpoint.ExternalEndpoint, cfg *config
 		logr.Infof("[watchdog.monitorExternalEndpointHeartbeat] No connectivity; skipping execution")
 		return
 	}
+	// If the external endpoint is paused, or if it was resumed less than one heartbeat interval ago, there is no
+	// heartbeat to check
+	heartbeatThreshold := time.Now().Add(-ee.Heartbeat.Interval)
+	if IsEndpointPaused(cfg, ee.Key()) || hasBeenResumedSince(ee.Key(), heartbeatThreshold) {
+		logr.Debugf("[watchdog.monitorExternalEndpointHeartbeat] External endpoint is or was recently paused; skipping heartbeat check of group=%s; endpoint=%s; key=%s", ee.Group, ee.Name, ee.Key())
+		return
+	}
 	logr.Debugf("[watchdog.monitorExternalEndpointHeartbeat] Checking heartbeat for group=%s; endpoint=%s; key=%s", ee.Group, ee.Name, ee.Key())
 	convertedEndpoint := ee.ToEndpoint()
-	hasReceivedResultWithinHeartbeatInterval, err := store.Get().HasEndpointStatusNewerThan(ee.Key(), time.Now().Add(-ee.Heartbeat.Interval))
+	hasReceivedResultWithinHeartbeatInterval, err := store.Get().HasEndpointStatusNewerThan(ee.Key(), heartbeatThreshold)
 	if err != nil {
 		logr.Errorf("[watchdog.monitorExternalEndpointHeartbeat] Failed to check if endpoint has received a result within the heartbeat interval: %s", err.Error())
 		return

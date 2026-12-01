@@ -47,7 +47,7 @@ type Store interface {
 	// InsertSuiteResult adds the observed result for the specified suite into the store
 	InsertSuiteResult(s *suite.Suite, result *suite.Result) error
 
-	// DeleteAllEndpointStatusesNotInKeys removes all Status that are not within the keys provided
+	// DeleteAllEndpointStatusesNotInKeys removes all Status (and pause states) that are not within the keys provided
 	//
 	// Used to delete endpoints that have been persisted but are no longer part of the configured endpoints
 	DeleteAllEndpointStatusesNotInKeys(keys []string) int
@@ -72,6 +72,22 @@ type Store interface {
 
 	// HasEndpointStatusNewerThan checks whether an endpoint has a status newer than the provided timestamp
 	HasEndpointStatusNewerThan(key string, timestamp time.Time) (bool, error)
+
+	// PauseEndpoint marks the endpoint with the given key as paused since the provided timestamp.
+	// Pausing an endpoint that is already paused does nothing (the original timestamp is kept).
+	//
+	// The pause state of an endpoint is removed by DeleteAllEndpointStatusesNotInKeys if its key is not provided
+	PauseEndpoint(key string, timestamp time.Time) error
+
+	// ResumeEndpoint removes the paused mark of the endpoint with the given key.
+	// Resuming an endpoint that is not paused does nothing.
+	ResumeEndpoint(key string) error
+
+	// IsEndpointPaused returns whether the endpoint with the given key is paused
+	IsEndpointPaused(key string) (bool, error)
+
+	// GetPausedEndpoints returns the keys of all paused endpoints, mapped to the time at which they were paused
+	GetPausedEndpoints() (map[string]time.Time, error)
 
 	// Clear deletes everything from the store
 	Clear()

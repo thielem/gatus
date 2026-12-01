@@ -110,6 +110,16 @@ func (s *Store) createPostgresSchema() error {
 	if err != nil {
 		return err
 	}
+	// Not referencing endpoints(endpoint_id), because an endpoint can be paused before its first result is stored
+	_, err = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS endpoint_pauses (
+			endpoint_key  TEXT      PRIMARY KEY,
+			paused_at     TIMESTAMP NOT NULL
+		)
+	`)
+	if err != nil {
+		return err
+	}
 	// Create index for suite_results
 	_, err = s.db.Exec(`
 		CREATE INDEX IF NOT EXISTS suite_results_suite_id_idx ON suite_results (suite_id);

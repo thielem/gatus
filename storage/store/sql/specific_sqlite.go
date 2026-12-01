@@ -110,6 +110,16 @@ func (s *Store) createSQLiteSchema() error {
 	if err != nil {
 		return err
 	}
+	// Not referencing endpoints(endpoint_id), because an endpoint can be paused before its first result is stored
+	_, err = s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS endpoint_pauses (
+			endpoint_key  TEXT      PRIMARY KEY,
+			paused_at     TIMESTAMP NOT NULL
+		)
+	`)
+	if err != nil {
+		return err
+	}
 	// Create indices for performance reasons
 	_, err = s.db.Exec(`
 		CREATE INDEX IF NOT EXISTS endpoint_results_endpoint_id_idx ON endpoint_results (endpoint_id);
