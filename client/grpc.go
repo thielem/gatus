@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: network policy.
+
 package client
 
 import (
@@ -36,22 +38,24 @@ func PerformGRPCHealthCheck(address string, useTLS bool, cfg *Config) (bool, str
 	// Custom dialer for DNS resolver or SSH tunnel
 	opts = append(opts, grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
 		if cfg.ResolvedTunnel != nil {
+			// The tunnel connects on our behalf, so the destination must be checked beforehand
+			if err := cfg.checkHostOfAddress(ctx, addr); err != nil {
+				return nil, err
+			}
 			return cfg.ResolvedTunnel.Dial("tcp", addr)
 		}
 		if cfg.HasCustomDNSResolver() {
-			resolverCfg, err := cfg.parseDNSResolver()
-			if err != nil {
+			if _, err := cfg.parseDNSResolver(); err != nil {
 				// Shouldn't happen because already validated; log and fall back
 				logr.Errorf("[client.PerformGRPCHealthCheck] invalid DNS resolver: %v", err)
 			} else {
-				d := &net.Dialer{Resolver: &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-					d := net.Dialer{}
-					return d.DialContext(ctx, resolverCfg.Protocol, resolverCfg.Host+":"+resolverCfg.Port)
-				}}}
+				d := cfg.dialer(true)
+				d.Timeout = 0 // bounded by ctx
 				return d.DialContext(ctx, "tcp", addr)
 			}
 		}
-		var d net.Dialer
+		d := cfg.dialer(false)
+		d.Timeout = 0 // bounded by ctx
 		return d.DialContext(ctx, "tcp", addr)
 	}))
 

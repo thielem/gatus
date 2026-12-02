@@ -54,6 +54,7 @@ Have any feedback or questions? [Create a discussion](https://github.com/TwiN/ga
   - [Announcements](#announcements)
   - [Storage](#storage)
   - [Client configuration](#client-configuration)
+    - [Network policy](#network-policy)
   - [Tunneling](#tunneling)
   - [Alerting](#alerting)
     - [Configuring AWS SES alerts](#configuring-aws-ses-alerts)
@@ -109,6 +110,7 @@ Have any feedback or questions? [Create a discussion](https://github.com/TwiN/ga
     - [Custom Labels](#custom-labels)
   - [Connectivity](#connectivity)
   - [Control API](#control-api)
+    - [Protecting the read API](#protecting-the-read-api)
     - [Pausing and resuming endpoints](#pausing-and-resuming-endpoints)
     - [Muting and unmuting endpoints](#muting-and-unmuting-endpoints)
   - [Remote instances (EXPERIMENTAL)](#remote-instances-experimental)
@@ -269,6 +271,7 @@ If you want to test it locally, see [Docker](#docker).
 | `ui`                         | [UI configuration](#ui).                                                                                                                 | `{}`          |
 | `maintenance`                | [Maintenance configuration](#maintenance).                                                                                               | `{}`          |
 | `control-api`                | [Control API configuration](#control-api).                                                                                               | `{}`          |
+| `client-defaults`            | Default client configuration values of endpoints. <br />See [Client configuration](#client-configuration).                               | `{}`          |
 
 If you want more verbose logging, you may set the `GATUS_LOG_LEVEL` environment variable to `DEBUG`.
 Conversely, if you want less verbose logging, you can set the aforementioned environment variable to `WARN`, `ERROR` or `FATAL`.
@@ -667,6 +670,8 @@ the client used to send the request.
 | `client.network`                       | The network to use for ICMP endpoint client (`ip`, `ip4` or `ip6`).           | `"ip"`          |
 | `client.tunnel`                        | Name of the SSH tunnel to use for this endpoint. See [Tunneling](#tunneling). | `""`            |
 | `client.store-cookies`                 | Whether to store cookies between requests.                                    | `false`         |
+| `client.network-policy`                | Destinations the client may connect to (`allow-all`, `allow-private`, `public-only`). See [Network policy](#network-policy). | `"allow-all"` |
+| `client.max-body-size`                 | Maximum number of bytes of a response body that are read (HTTP body, SSH command output, websocket message). Anything past that is ignored. | `1048576` |
 
 
 > 📝 Some of these parameters are ignored based on the type of endpoint. For instance, there's no certificate involved
@@ -683,6 +688,57 @@ client:
 ```
 
 Note that this configuration is only available under `endpoints[]`, `alerting.mattermost` and `alerting.custom`.
+
+The defaults of `client.network-policy` and `client.max-body-size` for every endpoint (including the endpoints of
+suites) that does not set them can be configured with the top-level `client-defaults`. They do not apply to the clients
+of alerting providers, remote instances or the connectivity checker.
+
+| Parameter                        | Description                                                         | Default       |
+|:---------------------------------|:--------------------------------------------------------------------|:--------------|
+| `client-defaults`                | Default client configuration values of endpoints.                   | `{}`          |
+| `client-defaults.network-policy` | Default `client.network-policy` of endpoints.                       | `"allow-all"` |
+| `client-defaults.max-body-size`  | Default `client.max-body-size` of endpoints.                        | `1048576`     |
+
+```yaml
+client-defaults:
+  network-policy: public-only
+endpoints:
+  - name: internal-service
+    url: "http://10.0.0.10:8080/health"
+    client:
+      network-policy: allow-private # overrides the default
+    conditions:
+      - "[STATUS] == 200"
+```
+
+#### Network policy
+By default, endpoints may connect to any destination. When the conditions of an endpoint can be set by people who
+should not have access to the network Gatus runs in (e.g. in a multi-tenant setup), a network policy prevents them from
+using Gatus to reach internal services, such as the Gatus API itself or a cloud metadata service, and reading their
+responses through the conditions (server-side request forgery).
+
+| Network policy  | Allowed destinations                                                                                       |
+|:----------------|:-----------------------------------------------------------------------------------------------------------|
+| `allow-all`     | Any destination (default; unchanged behavior)                                                              |
+| `allow-private` | Public and private destinations, except loopback, unspecified, link-local and cloud metadata addresses     |
+| `public-only`   | Public destinations only                                                                                   |
+
+`public-only` refuses loopback (`127.0.0.0/8`, `::1`), unspecified (`0.0.0.0/8`, `::`), link-local (`169.254.0.0/16`
+including `169.254.169.254`, `fe80::/10`), private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), unique local
+(`fc00::/7`), carrier-grade NAT (`100.64.0.0/10`), multicast, broadcast, reserved and documentation addresses, as well
+as the IPv4-mapped, NAT64 and 6to4 forms of these addresses. `allow-private` always refuses loopback, unspecified and
+link-local addresses as well as the cloud metadata addresses `169.254.169.254`, `fd00:ec2::254`, `100.100.100.200` and
+`192.0.0.192`.
+
+The policy is enforced on the address that is actually connected to, after name resolution, so it cannot be bypassed
+with a domain name that resolves to a forbidden address (DNS rebinding). It applies to HTTP (including every redirect),
+TCP, UDP, SCTP, TLS, STARTTLS, websocket, SSH, gRPC and ICMP endpoints, and to the DNS server of DNS endpoints. When a
+proxy or an [SSH tunnel](#tunneling) is used, the proxy or tunnel connects on behalf of Gatus, so the destination host
+is resolved by Gatus and checked before the request is sent (the proxy or tunnel may resolve it differently). The
+address of the proxy itself must be allowed by the network policy as well.
+
+A connection refused by the network policy fails the check with the error `destination not allowed by network policy`,
+without exposing the address of the destination; the `[IP]` placeholder is empty for such destinations.
 
 Here's an example with the client configuration under `endpoints[]`:
 
@@ -3016,6 +3072,7 @@ connectivity:
 |:--------------------|:------------------------------------------------------------------------------------|:--------------|
 | `control-api`       | Control API configuration. The control API is disabled unless this is configured.   | `{}`          |
 | `control-api.token` | Bearer token required in the `Authorization` header of every control API request.   | Required `""` |
+| `control-api.protect-read-api` | Whether to require the token for the whole API, `/metrics` and to disable the web UI. See [Protecting the read API](#protecting-the-read-api). | `false` |
 
 The control API exposes routes that change the runtime state of Gatus without requiring a configuration reload.
 Unlike the rest of the API, these routes are never public: if `control-api` is not configured, the routes do not exist,
@@ -3029,6 +3086,24 @@ control-api:
 
 Use a long, randomly generated token, and avoid exposing these routes to untrusted networks.
 
+
+#### Protecting the read API
+By default, the read-only API (e.g. `/api/v1/endpoints/statuses`), badges, `/metrics` and the web UI are public unless
+[security](#security) is configured. With `control-api.protect-read-api: true`, Gatus is meant to be used only through
+the API by a trusted client holding the control API token:
+- Every route under `/api` and `/metrics` requires the control API token as a bearer token (compared in constant time),
+  regardless of the [security](#security) configuration.
+- The only exception is pushing results of [external endpoints](#external-endpoints)
+  (`POST /api/v1/endpoints/{key}/external`), which keeps requiring the token of the external endpoint instead.
+- The web UI, its static files and every other route return `404`, because browsers cannot send the token. Badges
+  remain available under `/api` with the token.
+- `/health` remains available without token, and only reports whether Gatus is up.
+
+```yaml
+control-api:
+  token: "${GATUS_CONTROL_API_TOKEN}"
+  protect-read-api: true
+```
 
 #### Pausing and resuming endpoints
 Endpoints and external endpoints can be paused and resumed by key (`{group}_{name}`, see [API](#api)), e.g. while a

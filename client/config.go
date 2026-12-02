@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: network policy and maximum response body size.
+
 package client
 
 import (
@@ -87,6 +89,14 @@ type Config struct {
 	// StoreCookies determines whether cookies are stored and included across requests.
 	StoreCookies bool `yaml:"store-cookies,omitempty"`
 
+	// NetworkPolicy restricts the destinations the client may connect to, checked after name resolution.
+	// Must be one of allow-all (default), allow-private or public-only.
+	NetworkPolicy string `yaml:"network-policy,omitempty"`
+
+	// MaxBodySize is the maximum number of bytes of a response body that are read (default: 1 MiB).
+	// Anything past that is ignored.
+	MaxBodySize int64 `yaml:"max-body-size,omitempty"`
+
 	httpClient *http.Client
 }
 
@@ -131,6 +141,12 @@ func (c *Config) ValidateAndSetDefaults() error {
 		if _, err := c.parseDNSResolver(); err != nil {
 			return err
 		}
+	}
+	if !IsValidNetworkPolicy(c.NetworkPolicy) {
+		return ErrInvalidNetworkPolicy
+	}
+	if c.MaxBodySize < 0 {
+		return ErrInvalidMaxBodySize
 	}
 	if c.HasOAuth2Config() && !c.OAuth2Config.isValid() {
 		return ErrInvalidClientOAuth2Config
@@ -250,24 +266,32 @@ func (c *Config) getHTTPClient() *http.Client {
 			}
 		}
 		if c.HasCustomDNSResolver() {
-			dnsResolver, err := c.parseDNSResolver()
-			if err != nil {
+			if _, err := c.parseDNSResolver(); err != nil {
 				// We're ignoring the error, because it should have been validated on startup ValidateAndSetDefaults.
 				// It shouldn't happen, but if it does, we'll log it... Better safe than sorry ;)
 				logr.Errorf("[client.getHTTPClient] THIS SHOULD NOT HAPPEN. Silently ignoring invalid DNS resolver due to error: %s", err.Error())
-			} else {
-				dialer := &net.Dialer{
-					Resolver: &net.Resolver{
-						PreferGo: true,
-						Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-							d := net.Dialer{}
-							return d.DialContext(ctx, dnsResolver.Protocol, dnsResolver.Host+":"+dnsResolver.Port)
-						},
-					},
+			}
+		}
+		if c.HasCustomDNSResolver() || c.HasRestrictiveNetworkPolicy() {
+			dialer := c.dialer(true)
+			// The client timeout applies to the whole request
+			dialer.Timeout = 0
+			c.httpClient.Transport.(*http.Transport).DialContext = dialer.DialContext
+		}
+		if c.HasRestrictiveNetworkPolicy() {
+			// When a proxy is used, the dialer only connects to the proxy, so the destination of each request
+			// (including redirects) must be checked before it is sent to the proxy
+			transport := c.httpClient.Transport.(*http.Transport)
+			proxy := transport.Proxy
+			transport.Proxy = func(request *http.Request) (*url.URL, error) {
+				proxyURL, err := proxy(request)
+				if err != nil || proxyURL == nil {
+					return proxyURL, err
 				}
-				c.httpClient.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-					return dialer.DialContext(ctx, network, addr)
+				if err := c.checkHost(request.Context(), request.URL.Hostname()); err != nil {
+					return nil, err
 				}
+				return proxyURL, nil
 			}
 		}
 		if c.HasOAuth2Config() && c.HasIAPConfig() {
@@ -281,6 +305,10 @@ func (c *Config) getHTTPClient() *http.Client {
 			// Use SSH tunnel dialer
 			if transport, ok := c.httpClient.Transport.(*http.Transport); ok {
 				transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					// The tunnel connects on our behalf, so the destination must be checked beforehand
+					if err := c.checkHostOfAddress(ctx, addr); err != nil {
+						return nil, err
+					}
 					return c.ResolvedTunnel.Dial(network, addr)
 				}
 			}

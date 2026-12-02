@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: network policy and maximum response body size.
+
 package client
 
 import (
@@ -13,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/smtp"
 	"os"
 	"runtime"
@@ -100,7 +103,7 @@ func CanCreateNetworkConnection(netType string, address string, body string, con
 	const (
 		MaximumMessageSize = 1024 // in bytes
 	)
-	connection, err := net.DialTimeout(netType, address, config.Timeout)
+	connection, err := config.dialer(false).Dial(netType, address)
 	if err != nil {
 		return false, nil
 	}
@@ -131,6 +134,13 @@ func CanCreateSCTPConnection(address string, config *Config) bool {
 			res <- false
 			return
 		}
+		// The SCTP library does not accept a custom dialer, so the resolved addresses are checked instead
+		for _, ipAddr := range addr.IPAddrs {
+			if ip, ok := netip.AddrFromSlice(ipAddr.IP); !ok || !config.IsAddressAllowed(ip) {
+				res <- false
+				return
+			}
+		}
 
 		conn, err := sctp.DialSCTP("sctp", nil, addr)
 		if err != nil {
@@ -156,7 +166,6 @@ func CanPerformStartTLS(address string, config *Config) (connected bool, certifi
 	}
 
 	var connection net.Conn
-	var dnsResolver *DNSResolverConfig
 	defer func() {
 		if connection != nil {
 			_ = connection.Close()
@@ -164,24 +173,14 @@ func CanPerformStartTLS(address string, config *Config) (connected bool, certifi
 	}()
 
 	if config.HasCustomDNSResolver() {
-		dnsResolver, err = config.parseDNSResolver()
+		_, err = config.parseDNSResolver()
 
 		if err != nil {
 			// We're ignoring the error, because it should have been validated on startup ValidateAndSetDefaults.
 			// It shouldn't happen, but if it does, we'll log it... Better safe than sorry ;)
 			logr.Errorf("[client.getHTTPClient] THIS SHOULD NOT HAPPEN. Silently ignoring invalid DNS resolver due to error: %s", err.Error())
 		} else {
-			dialer := &net.Dialer{
-				Timeout: config.Timeout,
-				Resolver: &net.Resolver{
-					PreferGo: true,
-					Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-						d := net.Dialer{}
-						return d.DialContext(ctx, dnsResolver.Protocol, dnsResolver.Host+":"+dnsResolver.Port)
-					},
-				},
-			}
-			connection, err = dialer.DialContext(context.Background(), "tcp", address)
+			connection, err = config.dialer(true).DialContext(context.Background(), "tcp", address)
 			if err != nil {
 				return
 			}
@@ -189,7 +188,7 @@ func CanPerformStartTLS(address string, config *Config) (connected bool, certifi
 			_ = connection.SetDeadline(time.Now().Add(config.Timeout))
 		}
 	} else {
-		connection, err = net.DialTimeout("tcp", address, config.Timeout)
+		connection, err = config.dialer(false).Dial("tcp", address)
 		if err != nil {
 			return
 		}
@@ -270,7 +269,7 @@ func CanPerformTLS(address string, body string, config *Config) (connected bool,
 	const (
 		MaximumMessageSize = 1024 // in bytes
 	)
-	connection, err := tls.DialWithDialer(&net.Dialer{Timeout: config.Timeout}, "tcp", address, &tls.Config{
+	connection, err := tls.DialWithDialer(config.dialer(false), "tcp", address, &tls.Config{
 		InsecureSkipVerify: config.Insecure,
 	})
 	if err != nil {
@@ -334,16 +333,23 @@ func CanCreateSSHConnection(address, username, password, privateKey string, conf
 		authMethods = append(authMethods, sshPasswordAuthMethods(password)...)
 	}
 
-	cli, err := ssh.Dial("tcp", net.JoinHostPort(address, port), &ssh.ClientConfig{
+	// Equivalent to ssh.Dial, but with a dialer that enforces the network policy
+	addr := net.JoinHostPort(address, port)
+	conn, err := config.dialer(false).Dial("tcp", addr)
+	if err != nil {
+		return false, nil, err
+	}
+	sshConn, channels, requests, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		User:            username,
 		Auth:            authMethods,
 		Timeout:         config.Timeout,
 	})
 	if err != nil {
+		_ = conn.Close()
 		return false, nil, err
 	}
-	return true, cli, nil
+	return true, ssh.NewClient(sshConn, channels, requests), nil
 }
 
 // sshPasswordAuthMethods returns the authentication methods for password-based authentication.
@@ -377,7 +383,9 @@ func CheckSSHBanner(address string, cfg *Config) (bool, int, error) {
 	} else {
 		port = "22"
 	}
-	dialer := net.Dialer{}
+	dialer := cfg.dialer(false)
+	// The banner check has never been bounded by the client timeout
+	dialer.Timeout = 0
 	connStr := net.JoinHostPort(address, port)
 	conn, err := dialer.Dial("tcp", connStr)
 	if err != nil {
@@ -410,7 +418,7 @@ func ExecuteSSHCommand(sshClient *ssh.Client, body string, config *Config) (bool
 	}
 	// Capture stdout
 	var stdout bytes.Buffer
-	sess.Stdout = &stdout
+	sess.Stdout = &limitedWriter{w: &stdout, n: config.GetMaxBodySize()}
 	err = sess.Start(b.Command)
 	if err != nil {
 		return false, 0, nil, err
@@ -437,6 +445,16 @@ func Ping(address string, config *Config) (bool, time.Duration) {
 	pinger.Timeout = config.Timeout
 	pinger.SetPrivileged(ShouldRunPingerAsPrivileged())
 	pinger.SetNetwork(config.Network)
+	if config.HasRestrictiveNetworkPolicy() {
+		// The ping library does not accept a custom dialer, so the target is resolved and checked before pinging it
+		if err := pinger.Resolve(); err != nil {
+			return false, 0
+		}
+		ip, ok := netip.AddrFromSlice(pinger.IPAddr().IP)
+		if !ok || !config.IsAddressAllowed(ip) {
+			return false, 0
+		}
+	}
 	err := pinger.Run()
 	if err != nil {
 		return false, 0
@@ -500,6 +518,9 @@ func QueryWebSocket(address, body string, headers map[string]string, config *Con
 		if config.HasTLSConfig() && config.TLS.isValid() == nil {
 			dialer.TLSClientConfig = configureTLS(dialer.TLSClientConfig, *config.TLS)
 		}
+		if config.HasRestrictiveNetworkPolicy() {
+			dialer.NetDialContext = config.dialer(false).DialContext
+		}
 	}
 	// Dial URL
 	ws, _, err := dialer.DialContext(ctx, address, wsHeaders)
@@ -512,6 +533,7 @@ func QueryWebSocket(address, body string, headers map[string]string, config *Con
 		ws.SetWriteDeadline(deadline)
 		ws.SetReadDeadline(deadline)
 	}
+	ws.SetReadLimit(config.GetMaxBodySize())
 	body = parseLocalAddressPlaceholder(body, ws.LocalAddr())
 	// Write message
 	if err := ws.WriteMessage(websocket.TextMessage, []byte(body)); err != nil {
@@ -527,7 +549,9 @@ func QueryWebSocket(address, body string, headers map[string]string, config *Con
 	return true, msg, nil
 }
 
-func QueryDNS(queryType, queryName, url string) (connected bool, dnsRcode string, body []byte, err error) {
+// QueryDNS queries the DNS server at url. The network policy of the client configuration, if any, applies to the
+// DNS server.
+func QueryDNS(queryType, queryName, url string, config *Config) (connected bool, dnsRcode string, body []byte, err error) {
 	if !strings.Contains(url, ":") {
 		url = fmt.Sprintf("%s:%d", url, dnsPort)
 	}
@@ -544,6 +568,13 @@ func QueryDNS(queryType, queryName, url string) (connected bool, dnsRcode string
 		}
 	}
 	c := new(dns.Client)
+	if config.HasRestrictiveNetworkPolicy() {
+		c.Dialer = config.dialer(false)
+		if c.Dialer.Timeout == 0 {
+			// The default timeout of the DNS client
+			c.Dialer.Timeout = 2 * time.Second
+		}
+	}
 	m := new(dns.Msg)
 	m.SetQuestion(queryName, queryTypeAsUint16)
 	r, _, err := c.Exchange(m, url)

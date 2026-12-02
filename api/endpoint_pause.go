@@ -1,4 +1,4 @@
-// Modified by Kestrel contributors, 2026: endpoint mute/unmute (control API).
+// Modified by Kestrel contributors, 2026: endpoint mute/unmute and read API protection (control API).
 
 package api
 
@@ -156,4 +156,38 @@ func markControlledEndpointStatuses(cfg *config.Config, endpointStatuses []*endp
 			endpointStatuses[i] = &endpointStatusCopy
 		}
 	}
+}
+
+// ReadAPIProtection is a middleware used when control-api.protect-read-api is enabled.
+//
+// It requires the control API token for every route under /api (and /metrics), with the exception of the route used to
+// push results of external endpoints, which requires the token of the external endpoint instead. The health endpoint
+// remains available without token, and every other route (web UI, static files) returns 404, because browsers cannot
+// send the token.
+func ReadAPIProtection(cfg *config.Config) fiber.Handler {
+	controlAPIAuthorization := ControlAPIAuthorization(cfg)
+	return func(c *fiber.Ctx) error {
+		path := c.Path()
+		switch {
+		case path == "/health":
+			return c.Next()
+		case c.Method() == fiber.MethodPost && isExternalEndpointResultPath(path):
+			return c.Next()
+		case path == "/api" || strings.HasPrefix(path, "/api/") || path == "/metrics":
+			return controlAPIAuthorization(c)
+		default:
+			return c.Status(404).SendString("not found")
+		}
+	}
+}
+
+// isExternalEndpointResultPath returns whether the path is the one used to push results of external endpoints,
+// i.e. /api/v1/endpoints/{key}/external
+func isExternalEndpointResultPath(path string) bool {
+	const prefix, suffix = "/api/v1/endpoints/", "/external"
+	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) || len(path) <= len(prefix)+len(suffix) {
+		return false
+	}
+	key := path[len(prefix) : len(path)-len(suffix)]
+	return !strings.ContainsAny(key, "/\\") && !strings.Contains(key, "..")
 }

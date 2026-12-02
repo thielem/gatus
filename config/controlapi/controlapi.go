@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: read API protection.
+
 package controlapi
 
 import (
@@ -17,6 +19,11 @@ var (
 type Config struct {
 	// Token is the bearer token that must be provided in the Authorization header of every control API request
 	Token string `yaml:"token"`
+
+	// ProtectReadAPI makes every route of the API (except pushing results of external endpoints, which requires the
+	// token of the external endpoint) as well as /metrics require the token, and disables the web UI and badges
+	// that cannot send it.
+	ProtectReadAPI bool `yaml:"protect-read-api,omitempty"`
 }
 
 // ValidateAndSetDefaults validates the control API configuration

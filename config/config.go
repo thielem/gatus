@@ -1,4 +1,4 @@
-// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API), client defaults.
 
 package config
 
@@ -19,6 +19,7 @@ import (
 	"github.com/TwiN/gatus/v5/alerting/provider"
 	"github.com/TwiN/gatus/v5/client"
 	"github.com/TwiN/gatus/v5/config/announcement"
+	"github.com/TwiN/gatus/v5/config/clientdefaults"
 	"github.com/TwiN/gatus/v5/config/connectivity"
 	"github.com/TwiN/gatus/v5/config/controlapi"
 	"github.com/TwiN/gatus/v5/config/endpoint"
@@ -129,6 +130,10 @@ type Config struct {
 	// ControlAPI is the configuration for the control API (e.g. pausing/resuming endpoints)
 	// The control API is disabled if this is not set
 	ControlAPI *controlapi.Config `yaml:"control-api,omitempty"`
+
+	// ClientDefaults is the configuration of the default values of the client configuration of every endpoint
+	// (e.g. network policy, maximum response body size)
+	ClientDefaults *clientdefaults.Config `yaml:"client-defaults,omitempty"`
 
 	configPath      string    // path to the file or directory from which config was loaded
 	lastFileModTime time.Time // last modification time
@@ -493,7 +498,23 @@ func ValidateWebConfig(config *Config) error {
 	return nil
 }
 
+// applyClientDefaults sets the default client configuration values of the client-defaults configuration on the endpoint
+func applyClientDefaults(config *Config, ep *endpoint.Endpoint) {
+	if config.ClientDefaults == nil {
+		return
+	}
+	if ep.ClientConfig == nil {
+		ep.ClientConfig = client.GetDefaultConfig()
+	}
+	config.ClientDefaults.ApplyTo(ep.ClientConfig)
+}
+
 func ValidateEndpointsConfig(config *Config) error {
+	if config.ClientDefaults != nil {
+		if err := config.ClientDefaults.ValidateAndSetDefaults(); err != nil {
+			return fmt.Errorf("invalid client-defaults: %w", err)
+		}
+	}
 	duplicateValidationMap := make(map[string]bool)
 	// Validate endpoints
 	for _, ep := range config.Endpoints {
@@ -503,6 +524,7 @@ func ValidateEndpointsConfig(config *Config) error {
 		} else {
 			duplicateValidationMap[endpointKey] = true
 		}
+		applyClientDefaults(config, ep)
 		if err := ep.ValidateAndSetDefaults(); err != nil {
 			return fmt.Errorf("invalid endpoint %s: %w", ep.Key(), err)
 		}
@@ -536,6 +558,9 @@ func ValidateSuitesConfig(config *Config) error {
 			return fmt.Errorf("duplicate suite name: %s", suite.Key())
 		}
 		suiteNames[suite.Name] = true
+		for _, suiteEndpoint := range suite.Endpoints {
+			applyClientDefaults(config, suiteEndpoint)
+		}
 		// Validate the suite configuration
 		if err := suite.ValidateAndSetDefaults(); err != nil {
 			return fmt.Errorf("invalid suite '%s': %w", suite.Key(), err)

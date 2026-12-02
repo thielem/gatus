@@ -1,4 +1,4 @@
-// Modified by Kestrel contributors, 2026: endpoint pause/resume and mute/unmute (control API).
+// Modified by Kestrel contributors, 2026: endpoint pause/resume and mute/unmute (control API), read API protection.
 
 package api
 
@@ -65,6 +65,11 @@ func (a *API) createRouter(cfg *config.Config) *fiber.App {
 	// Middlewares
 	app.Use(recover.New())
 	app.Use(compress.New())
+	// When the read API is protected, every route requires the control API token, except the health endpoint and the
+	// routes that have their own authorization (pushing results of external endpoints)
+	if cfg.ControlAPI != nil && cfg.ControlAPI.ProtectReadAPI {
+		app.Use(ReadAPIProtection(cfg))
+	}
 	// Define metrics handler, if necessary
 	if cfg.Metrics {
 		metricsHandler := promhttp.InstrumentMetricHandler(prometheus.DefaultRegisterer, promhttp.HandlerFor(prometheus.DefaultGatherer, promhttp.HandlerOpts{

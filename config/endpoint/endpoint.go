@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: network policy and maximum response body size.
+
 package endpoint
 
 import (
@@ -11,6 +13,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -335,6 +338,13 @@ func (e *Endpoint) EvaluateHealthWithContext(context *gontext.Gontext) *Result {
 	} else {
 		result.Success = false
 	}
+	// Errors caused by the network policy may contain the resolved address of the destination, which must not be
+	// exposed, so they are replaced by a generic error
+	for errIdx, errorString := range result.Errors {
+		if strings.Contains(errorString, client.ErrDestinationNotAllowed.Error()) {
+			result.Errors[errIdx] = client.ErrDestinationNotAllowed.Error()
+		}
+	}
 	// Evaluate the conditions
 	for _, condition := range processedEndpoint.Conditions {
 		success := condition.evaluate(result, processedEndpoint.UIConfig.DontResolveFailedConditions, processedEndpoint.UIConfig.ResolveSuccessfulConditions, context)
@@ -443,6 +453,12 @@ func (e *Endpoint) getIP(result *Result) {
 		return
 	} else {
 		result.IP = ips[0].String()
+		// Do not expose the address of a destination that the network policy does not allow connecting to
+		if e.ClientConfig.HasRestrictiveNetworkPolicy() {
+			if addr, ok := netip.AddrFromSlice(ips[0]); !ok || !e.ClientConfig.IsAddressAllowed(addr) {
+				result.IP = ""
+			}
+		}
 	}
 }
 
@@ -457,7 +473,7 @@ func (e *Endpoint) call(result *Result) {
 	}
 	startTime := time.Now()
 	if endpointType == TypeDNS {
-		result.Connected, result.DNSRCode, result.Body, err = client.QueryDNS(e.DNSConfig.QueryType, e.DNSConfig.QueryName, e.URL)
+		result.Connected, result.DNSRCode, result.Body, err = client.QueryDNS(e.DNSConfig.QueryType, e.DNSConfig.QueryName, e.URL, e.ClientConfig)
 		if err != nil {
 			result.AddError(err.Error())
 			return
@@ -558,7 +574,8 @@ func (e *Endpoint) call(result *Result) {
 		result.Connected = response.StatusCode > 0
 		// Only read the Body if there's a condition that uses the BodyPlaceholder
 		if e.needsToReadBody() {
-			result.Body, err = io.ReadAll(response.Body)
+			// Never read more than the maximum body size, so that a huge response cannot exhaust the memory
+			result.Body, err = io.ReadAll(io.LimitReader(response.Body, e.ClientConfig.GetMaxBodySize()))
 			if err != nil {
 				result.AddError("error reading response body:" + err.Error())
 			}
