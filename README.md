@@ -3085,7 +3085,7 @@ immediately, does not require a configuration reload, and does not affect any ot
 | Method | Path                               | Description                                                     |
 |:-------|:-----------------------------------|:----------------------------------------------------------------|
 | `POST` | `/api/v1/endpoints/{key}/mute`     | Mute the endpoint or external endpoint with the given key        |
-| `POST` | `/api/v1/endpoints/{key}/unmute`   | Unmute the endpoint or external endpoint with the given key      |
+| `POST` | `/api/v1/endpoints/{key}/unmute`   | Unmute the endpoint or external endpoint with the given key (optionally `?reset-failures=true`, see below) |
 | `GET`  | `/api/v1/endpoints/muted`          | List all muted endpoints                                        |
 
 ```console
@@ -3116,6 +3116,27 @@ Once an endpoint is unmuted, alerts are evaluated against the current counters s
   success threshold is reached.
 - If an alert was triggered and the endpoint is still failing, reminders resume according to
   `minimum-reminder-interval`.
+
+Because the failure counter keeps counting while an endpoint is muted, an endpoint that was muted while failing has
+usually already reached its failure threshold when it is unmuted, so a single failed result right after unmuting (e.g.
+a service that is still starting after its host came back) triggers its alerts. To require a full failure threshold of
+new failures instead, unmute with `reset-failures=true`:
+
+```console
+$ curl -X POST -H "Authorization: Bearer $GATUS_CONTROL_API_TOKEN" "https://status.example.org/api/v1/endpoints/core_blog-home/unmute?reset-failures=true"
+{"key":"core_blog-home","muted":false,"failuresResetPending":true}
+```
+
+- If the endpoint was muted, its failure counter is reset to 0 right before its next result is evaluated (the next
+  result of a regular endpoint, a missed heartbeat or a pushed result of an external endpoint), and
+  `failuresResetPending` is `true`. Gatus has no per-alert failure counters; every alert of the endpoint starts over.
+- If one of the endpoint's alerts is triggered when that next result is evaluated, nothing is reset, so that the alert
+  keeps its state and is resolved normally once the endpoint recovers.
+- If the endpoint was not muted, nothing is reset and `failuresResetPending` is `false`, so that repeatedly unmuting an
+  endpoint with `reset-failures=true` cannot prevent its alerts from ever triggering.
+- Muting the endpoint again before its next result cancels the pending reset.
+
+Without `reset-failures`, the response does not include `failuresResetPending` and the counters are left untouched.
 
 Muting and pausing are independent: an endpoint can be both paused and muted, resuming it does not unmute it, and
 unmuting it does not resume it. While paused, an endpoint is not evaluated regardless of whether it is muted.

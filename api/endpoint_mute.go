@@ -15,6 +15,10 @@ type EndpointMuteState struct {
 	Key     string     `json:"key"`
 	Muted   bool       `json:"muted"`
 	MutedAt *time.Time `json:"mutedAt,omitempty"`
+	// FailuresResetPending is only returned by the unmute route when called with reset-failures=true, and is whether
+	// the endpoint was muted, in which case its failure counter is reset right before its next result is evaluated,
+	// unless one of its alerts is triggered at that time
+	FailuresResetPending *bool `json:"failuresResetPending,omitempty"`
 }
 
 // MuteEndpoint handles requests to mute the alerts of an endpoint or an external endpoint.
@@ -38,7 +42,11 @@ func MuteEndpoint(cfg *config.Config) fiber.Handler {
 	}
 }
 
-// UnmuteEndpoint handles requests to unmute the alerts of a muted endpoint or external endpoint
+// UnmuteEndpoint handles requests to unmute the alerts of a muted endpoint or external endpoint.
+//
+// With the query parameter reset-failures=true, the failure counter of an endpoint that was muted is reset before its
+// next result is evaluated, unless one of its alerts is triggered, so that its alerts need a full failure threshold of
+// new failures before triggering.
 func UnmuteEndpoint(cfg *config.Config) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		key, found, err := resolvePausableEndpointKey(cfg, c)
@@ -48,10 +56,20 @@ func UnmuteEndpoint(cfg *config.Config) fiber.Handler {
 		if !found {
 			return c.Status(404).SendString("not found")
 		}
+		resetFailures := c.QueryBool("reset-failures")
 		// Unmuting an endpoint that is not muted does nothing
-		if watchdog.UnmuteEndpoint(key) {
-			logr.Infof("[api.UnmuteEndpoint] Unmuted endpoint with key=%s", key)
+		var wasMuted bool
+		if resetFailures {
+			wasMuted = watchdog.UnmuteEndpointAndResetFailures(key)
+		} else {
+			wasMuted = watchdog.UnmuteEndpoint(key)
+		}
+		if wasMuted {
+			logr.Infof("[api.UnmuteEndpoint] Unmuted endpoint with key=%s (reset-failures=%v)", key, resetFailures)
 			_ = cache.DeleteKeysByPattern("endpoint-status-*")
+		}
+		if resetFailures {
+			return sendEndpointMuteStateWithFailuresReset(c, key, wasMuted)
 		}
 		return sendEndpointMuteState(c, key)
 	}
@@ -72,10 +90,20 @@ func MutedEndpoints(c *fiber.Ctx) error {
 }
 
 func sendEndpointMuteState(c *fiber.Ctx, key string) error {
+	return c.Status(200).JSON(endpointMuteState(key))
+}
+
+func sendEndpointMuteStateWithFailuresReset(c *fiber.Ctx, key string, failuresResetPending bool) error {
+	state := endpointMuteState(key)
+	state.FailuresResetPending = &failuresResetPending
+	return c.Status(200).JSON(state)
+}
+
+func endpointMuteState(key string) EndpointMuteState {
 	state := EndpointMuteState{Key: key}
 	if mutedAt, muted := watchdog.GetMutedEndpointMuteTime(key); muted {
 		mutedAt = mutedAt.UTC()
 		state.Muted, state.MutedAt = true, &mutedAt
 	}
-	return c.Status(200).JSON(state)
+	return state
 }

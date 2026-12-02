@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -261,6 +263,158 @@ func TestControlAPI_MuteAndUnmute(t *testing.T) {
 		}
 		if n := numberOfAlertsSent.Load(); n != 2 {
 			t.Errorf("expected the resolved alert to be sent after unmuting, got %d alerts", n)
+		}
+	})
+}
+
+func TestControlAPI_UnmuteWithFailureReset(t *testing.T) {
+	defer store.Get().Clear()
+	defer cache.Clear()
+	t.Setenv("MOCK_ALERT_PROVIDER", "false")
+	var numberOfAlertsSent atomic.Int32
+	alertServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		numberOfAlertsSent.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer alertServer.Close()
+	cfg := &config.Config{
+		ControlAPI: &controlapi.Config{Token: "secret"},
+		Alerting: &alerting.Config{
+			Custom: &custom.AlertProvider{DefaultConfig: custom.Config{URL: alertServer.URL, Method: "GET"}},
+		},
+		ExternalEndpoints: []*endpoint.ExternalEndpoint{
+			{
+				Name:   "ext-reset",
+				Group:  "g",
+				Token:  "token",
+				Alerts: []*alert.Alert{{Type: alert.TypeCustom, FailureThreshold: 2, SuccessThreshold: 2}},
+			},
+		},
+		Maintenance: &maintenance.Config{},
+		Storage:     &storage.Config{MaximumNumberOfResults: storage.DefaultMaximumNumberOfResults, MaximumNumberOfEvents: storage.DefaultMaximumNumberOfEvents},
+	}
+	const key = "g_ext-reset"
+	defer watchdog.UnmuteEndpoint(key)
+	externalEndpoint := cfg.GetExternalEndpointByKey(key)
+	router := New(cfg).Router()
+	do := func(method, path, authorization string) (int, []byte) {
+		request := httptest.NewRequest(method, path, http.NoBody)
+		if len(authorization) > 0 {
+			request.Header.Set("Authorization", authorization)
+		}
+		response, err := router.Test(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		return response.StatusCode, body
+	}
+	push := func(success bool) {
+		path := "/api/v1/endpoints/" + key + "/external?success=false"
+		if success {
+			path = "/api/v1/endpoints/" + key + "/external?success=true"
+		}
+		if code, _ := do("POST", path, "Bearer token"); code != 200 {
+			t.Fatalf("expected 200, got %d", code)
+		}
+	}
+	unmute := func(query string) EndpointMuteState {
+		code, body := do("POST", "/api/v1/endpoints/"+key+"/unmute"+query, "Bearer secret")
+		if code != 200 {
+			t.Fatalf("expected 200, got %d", code)
+		}
+		if len(query) == 0 && strings.Contains(string(body), "failuresResetPending") {
+			t.Errorf("expected failuresResetPending to be omitted without reset-failures, got %s", body)
+		}
+		var state EndpointMuteState
+		if err := json.Unmarshal(body, &state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	t.Run("unmute-without-reset-is-unchanged", func(t *testing.T) {
+		do("POST", "/api/v1/endpoints/"+key+"/mute", "Bearer secret")
+		push(false)
+		push(false)
+		if state := unmute(""); state.Muted || state.FailuresResetPending != nil {
+			t.Errorf("unexpected mute state %+v", state)
+		}
+		push(false)
+		if !externalEndpoint.Alerts[0].Triggered || numberOfAlertsSent.Load() != 1 {
+			t.Fatalf("expected the first push after unmuting to trigger, got triggered=%v and %d alerts", externalEndpoint.Alerts[0].Triggered, numberOfAlertsSent.Load())
+		}
+		// Recover to start the next scenario from a resolved alert
+		push(true)
+		push(true)
+		if externalEndpoint.Alerts[0].Triggered {
+			t.Fatal("expected alert to have been resolved")
+		}
+	})
+	t.Run("reset-needs-full-threshold", func(t *testing.T) {
+		numberOfAlertsSent.Store(0)
+		do("POST", "/api/v1/endpoints/"+key+"/mute", "Bearer secret")
+		push(false)
+		push(false)
+		push(false)
+		if externalEndpoint.NumberOfFailuresInARow != 3 {
+			t.Fatalf("expected 3 failures in a row, got %d", externalEndpoint.NumberOfFailuresInARow)
+		}
+		state := unmute("?reset-failures=true")
+		if state.Muted || state.FailuresResetPending == nil || !*state.FailuresResetPending {
+			t.Errorf("expected reset to be pending, got %+v", state)
+		}
+		push(false)
+		if externalEndpoint.NumberOfFailuresInARow != 1 || externalEndpoint.Alerts[0].Triggered || numberOfAlertsSent.Load() != 0 {
+			t.Fatalf("expected the failure counter to start over, got %d failures, triggered=%v and %d alerts", externalEndpoint.NumberOfFailuresInARow, externalEndpoint.Alerts[0].Triggered, numberOfAlertsSent.Load())
+		}
+		push(false)
+		if !externalEndpoint.Alerts[0].Triggered || numberOfAlertsSent.Load() != 1 {
+			t.Fatalf("expected alert to trigger once the threshold was reached again, got triggered=%v and %d alerts", externalEndpoint.Alerts[0].Triggered, numberOfAlertsSent.Load())
+		}
+	})
+	t.Run("reset-when-not-muted-does-nothing", func(t *testing.T) {
+		state := unmute("?reset-failures=true")
+		if state.FailuresResetPending == nil || *state.FailuresResetPending {
+			t.Errorf("expected no reset to be pending for an endpoint that is not muted, got %+v", state)
+		}
+		push(false)
+		if externalEndpoint.NumberOfFailuresInARow != 3 {
+			t.Errorf("expected the failure counter not to be reset, got %d", externalEndpoint.NumberOfFailuresInARow)
+		}
+	})
+	t.Run("reset-keeps-triggered-alert", func(t *testing.T) {
+		do("POST", "/api/v1/endpoints/"+key+"/mute", "Bearer secret")
+		push(false)
+		unmute("?reset-failures=true")
+		push(false)
+		if externalEndpoint.NumberOfFailuresInARow != 5 || !externalEndpoint.Alerts[0].Triggered || numberOfAlertsSent.Load() != 1 {
+			t.Errorf("expected counters and triggered alert to be left untouched, got %d failures, triggered=%v and %d alerts", externalEndpoint.NumberOfFailuresInARow, externalEndpoint.Alerts[0].Triggered, numberOfAlertsSent.Load())
+		}
+	})
+	t.Run("concurrent-pushes-and-unmutes", func(t *testing.T) {
+		externalEndpoint.Alerts[0].FailureThreshold = 1_000_000
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				// push cannot be used here, because t.Fatal must be called from the test goroutine
+				if code, _ := do("POST", "/api/v1/endpoints/"+key+"/external?success=false", "Bearer token"); code != 200 {
+					t.Errorf("expected 200, got %d", code)
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				do("POST", "/api/v1/endpoints/"+key+"/mute", "Bearer secret")
+				do("POST", "/api/v1/endpoints/"+key+"/unmute?reset-failures=true", "Bearer secret")
+			}
+		}()
+		wg.Wait()
+		if numberOfAlertsSent.Load() != 1 {
+			t.Errorf("expected no new alert to be sent, got %d alerts", numberOfAlertsSent.Load())
 		}
 	})
 }

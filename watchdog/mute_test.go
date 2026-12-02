@@ -282,3 +282,122 @@ func TestPruneMutedEndpoints(t *testing.T) {
 		t.Errorf("expected no muted endpoints without the control API, got %v", GetMutedEndpoints())
 	}
 }
+
+func TestExecuteEndpoint_UnmuteWithFailureReset(t *testing.T) {
+	ep, cfg, _, recorder := newMuteTestEndpoint(t, "mute-reset")
+	MuteEndpoint(ep.Key(), time.Now())
+	executeEndpoint(ep, cfg, nil)
+	executeEndpoint(ep, cfg, nil)
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 3, 0, false, "The alert must not be triggered while muted")
+	if !UnmuteEndpointAndResetFailures(ep.Key()) {
+		t.Fatal("expected endpoint to have been muted")
+	}
+	if IsEndpointMuted(ep.Key()) {
+		t.Fatal("expected endpoint to be unmuted")
+	}
+	// The failure threshold (2) must be reached again with new failures
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 1, 0, false, "The alert must not trigger on the first failure after unmuting with a failure reset")
+	recorder.expect(t)
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 2, 0, true, "The alert should've triggered once the failure threshold was reached again")
+	recorder.expect(t, "TRIGGERED")
+}
+
+func TestExecuteEndpoint_UnmuteWithFailureResetKeepsTriggeredAlert(t *testing.T) {
+	ep, cfg, statusCode, recorder := newMuteTestEndpoint(t, "mute-reset-triggered")
+	executeEndpoint(ep, cfg, nil)
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 2, 0, true, "The alert should've triggered")
+	MuteEndpoint(ep.Key(), time.Now())
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 3, 0, true, "The alert must stay triggered while muted")
+	// The alert is triggered, so the failure counter must not be reset
+	if !UnmuteEndpointAndResetFailures(ep.Key()) {
+		t.Fatal("expected endpoint to have been muted")
+	}
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 4, 0, true, "The failure counter of an endpoint with a triggered alert must not be reset")
+	recorder.expect(t, "TRIGGERED")
+	// Resolve semantics are unchanged: recover while muted, then unmute with a failure reset
+	MuteEndpoint(ep.Key(), time.Now())
+	statusCode.Store(http.StatusOK)
+	executeEndpoint(ep, cfg, nil)
+	UnmuteEndpointAndResetFailures(ep.Key())
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 0, 2, false, "The alert should've been resolved on the first result after unmuting")
+	recorder.expect(t, "TRIGGERED", "RESOLVED")
+}
+
+func TestExecuteEndpoint_UnmuteWithFailureResetWhenNotMuted(t *testing.T) {
+	ep, cfg, _, recorder := newMuteTestEndpoint(t, "mute-reset-not-muted")
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 1, 0, false, "")
+	// Unmuting an endpoint that is not muted must not reset its failure counter, even when requested
+	if UnmuteEndpointAndResetFailures(ep.Key()) {
+		t.Fatal("expected endpoint not to have been muted")
+	}
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 2, 0, true, "The alert should've triggered as if unmute had not been called")
+	recorder.expect(t, "TRIGGERED")
+}
+
+func TestExecuteEndpoint_MutingAgainCancelsFailureReset(t *testing.T) {
+	ep, cfg, _, recorder := newMuteTestEndpoint(t, "mute-reset-cancelled")
+	MuteEndpoint(ep.Key(), time.Now())
+	executeEndpoint(ep, cfg, nil)
+	executeEndpoint(ep, cfg, nil)
+	UnmuteEndpointAndResetFailures(ep.Key())
+	// Muted again before the next result: the reset no longer applies and the counters keep counting
+	MuteEndpoint(ep.Key(), time.Now())
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 3, 0, false, "")
+	UnmuteEndpoint(ep.Key())
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 4, 0, true, "The alert should've triggered on the first result after unmuting without a failure reset")
+	recorder.expect(t, "TRIGGERED")
+}
+
+func TestExecuteEndpoint_UnmuteWithFailureResetConcurrently(t *testing.T) {
+	ep, cfg, _, recorder := newMuteTestEndpoint(t, "mute-reset-race")
+	// The threshold cannot be reached while racing
+	ep.Alerts[0].FailureThreshold = 1_000_000
+	MuteEndpoint(ep.Key(), time.Now())
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			executeEndpoint(ep, cfg, nil)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			MuteEndpoint(ep.Key(), time.Now())
+			if i%2 == 0 {
+				UnmuteEndpointAndResetFailures(ep.Key())
+			} else {
+				UnmuteEndpoint(ep.Key())
+			}
+			_ = GetMutedEndpoints()
+		}
+	}()
+	wg.Wait()
+	recorder.expect(t)
+	// Once the race is over, the reset must behave deterministically
+	ep.Alerts[0].FailureThreshold = 3
+	MuteEndpoint(ep.Key(), time.Now())
+	executeEndpoint(ep, cfg, nil)
+	if !UnmuteEndpointAndResetFailures(ep.Key()) {
+		t.Fatal("expected endpoint to have been muted")
+	}
+	executeEndpoint(ep, cfg, nil)
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 2, 0, false, "The alert must not trigger before the failure threshold is reached again")
+	recorder.expect(t)
+	executeEndpoint(ep, cfg, nil)
+	verify(t, ep, 3, 0, true, "The alert should've triggered")
+	recorder.expect(t, "TRIGGERED")
+}

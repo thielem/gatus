@@ -19,6 +19,7 @@ func HandleAlerting(ep *endpoint.Endpoint, result *endpoint.Result, alertingConf
 	if alertingConfig == nil {
 		return
 	}
+	applyPendingFailureReset(ep)
 	if IsEndpointMuted(ep.Key()) {
 		handleAlertingWhileMuted(ep, result)
 		return
