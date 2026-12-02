@@ -3275,6 +3275,13 @@ To build the image locally:
 docker build . -t ghcr.io/twin/gatus:stable
 ```
 
+> 📝 Images built from this repository's `Dockerfile` run as the unprivileged user `65534:65534` (`nobody`). The image
+> contains a `/data` directory owned by that user, so a new named volume mounted at `/data` (e.g. for
+> `storage.path: /data/data.db`) is writable. A bind mount or an existing volume whose files were created by an image
+> running as root must be made writable by that user first, e.g. `chown -R 65534:65534 <directory>`. ICMP endpoints
+> use unprivileged pings, which require the `net.ipv4.ping_group_range` sysctl to include group `65534` (Docker's
+> default since 20.10 does).
+
 
 ### Helm Chart
 [Helm](https://helm.sh) must be installed to use the chart.
