@@ -64,6 +64,23 @@ func TestIsAddressAllowedByNetworkPolicy(t *testing.T) {
 		{"fd00:ec2::254", true, false, false},
 		{"100.100.100.200", true, false, false},
 		{"192.0.0.192", true, false, false},
+		{"168.63.129.16", true, false, false}, // Azure WireServer
+		{"::ffff:168.63.129.16", true, false, false},
+		{"64:ff9b::a83f:8110", true, false, false}, // NAT64 of 168.63.129.16
+		// IPv4-compatible (deprecated) and local-use NAT64 addresses, by their embedded IPv4 address
+		{"::7f00:1", true, false, false},               // ::127.0.0.1
+		{"::a9fe:a9fe", true, false, false},            // ::169.254.169.254
+		{"::a83f:8110", true, false, false},            // ::168.63.129.16
+		{"::a00:1", true, true, false},                 // ::10.0.0.1
+		{"::101:101", true, true, false},               // ::1.1.1.1, never public
+		{"64:ff9b:1::7f00:1", true, false, false},      // local-use NAT64 (/96 layout) of 127.0.0.1
+		{"64:ff9b:1:7f00:0:100::", true, false, false}, // local-use NAT64 (/48 layout) of 127.0.0.1
+		{"64:ff9b:1:a9fe:a9:fe00::", true, false, false},
+		{"64:ff9b:1::a00:1", true, true, false},
+		{"64:ff9b:1::101:101", true, true, false},
+		{"2002:a9fe:a9fe::", true, false, false}, // 6to4 of 169.254.169.254
+		{"2002:a00:1::", true, true, false},      // 6to4 of 10.0.0.1
+		{"2002:101:101::", true, true, true},     // 6to4 of 1.1.1.1
 		// Private
 		{"10.0.0.1", true, true, false},
 		{"172.16.0.1", true, true, false},
