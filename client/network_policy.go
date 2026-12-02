@@ -57,7 +57,7 @@ var (
 		netip.MustParsePrefix("203.0.113.0/24"),     // documentation
 		netip.MustParsePrefix("240.0.0.0/4"),        // reserved, including the broadcast address 255.255.255.255
 		netip.MustParsePrefix("2001:db8::/32"),      // documentation
-		netip.MustParsePrefix("64:ff9b:1::/48"),     // local-use IPv4/IPv6 translation, checked through its embedded IPv4 address
+		netip.MustParsePrefix("64:ff9b:1::/48"),     // local-use IPv4/IPv6 translation, always forbidden (see isAlwaysForbiddenAddress)
 		netip.MustParsePrefix("100::/64"),           // discard-only
 		netip.MustParsePrefix("fec0::/10"),          // deprecated site-local
 		netip.MustParsePrefix("2001:10::/28"),       // deprecated ORCHID
@@ -110,6 +110,11 @@ func IsAddressAllowedByNetworkPolicy(networkPolicy string, addr netip.Addr) bool
 func isAlwaysForbiddenAddress(addr netip.Addr) bool {
 	addr = addr.Unmap().WithZone("")
 	if !addr.IsValid() {
+		return true
+	}
+	if localNAT64Prefix.Contains(addr) {
+		// Local-use NAT64 (RFC 8215) may embed the IPv4 address in any RFC 6052 layout (/48 to /96) chosen by the
+		// operator, so the embedded address cannot be determined reliably: never allow it
 		return true
 	}
 	for _, embedded := range embeddedIPv4Addresses(addr) {
@@ -166,29 +171,17 @@ var (
 	sixToFourPrefix      = netip.MustParsePrefix("2002::/16")
 )
 
-// embeddedIPv4Addresses returns the IPv4 addresses that may be embedded in an IPv6 address: IPv4-compatible (::/96),
-// NAT64 (64:ff9b::/96), local-use NAT64 (64:ff9b:1::/48, both in the /96 layout and in the RFC 6052 /48 layout) and
-// 6to4 (2002::/16). IPv4-mapped addresses are handled by netip.Addr.Unmap.
+// embeddedIPv4Addresses returns the IPv4 addresses embedded in an IPv6 address: IPv4-compatible (::/96), NAT64
+// (64:ff9b::/96) and 6to4 (2002::/16). IPv4-mapped addresses are handled by netip.Addr.Unmap, local-use NAT64 addresses
+// are always forbidden.
 func embeddedIPv4Addresses(addr netip.Addr) []netip.Addr {
 	if !addr.Is6() {
 		return nil
 	}
 	b := addr.As16()
-	last32 := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
 	switch {
 	case ipv4CompatiblePrefix.Contains(addr), nat64Prefix.Contains(addr):
-		return []netip.Addr{last32}
-	case localNAT64Prefix.Contains(addr):
-		// The operator chooses the layout: a /96 prefix inside 64:ff9b:1::/48 (IPv4 address in the last 32 bits) or the
-		// /48 layout of RFC 6052 (IPv4 address in bits 48-63 and 72-87). Check every layout the address may use.
-		rfc6052 := netip.AddrFrom4([4]byte{b[6], b[7], b[9], b[10]})
-		switch {
-		case b[6]|b[7]|b[8]|b[9]|b[10]|b[11] == 0:
-			return []netip.Addr{last32}
-		case b[12]|b[13]|b[14]|b[15] == 0:
-			return []netip.Addr{rfc6052}
-		}
-		return []netip.Addr{last32, rfc6052}
+		return []netip.Addr{netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})}
 	case sixToFourPrefix.Contains(addr):
 		return []netip.Addr{netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})}
 	}

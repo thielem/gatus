@@ -76,11 +76,13 @@ func TestIsAddressAllowedByNetworkPolicy(t *testing.T) {
 		{"64:ff9b:1::7f00:1", true, false, false},      // local-use NAT64 (/96 layout) of 127.0.0.1
 		{"64:ff9b:1:7f00:0:100::", true, false, false}, // local-use NAT64 (/48 layout) of 127.0.0.1
 		{"64:ff9b:1:a9fe:a9:fe00::", true, false, false},
-		{"64:ff9b:1::a00:1", true, true, false},
-		{"64:ff9b:1::101:101", true, true, false},
-		{"2002:a9fe:a9fe::", true, false, false}, // 6to4 of 169.254.169.254
-		{"2002:a00:1::", true, true, false},      // 6to4 of 10.0.0.1
-		{"2002:101:101::", true, true, true},     // 6to4 of 1.1.1.1
+		{"64:ff9b:1::a00:1", true, false, false},                   // local-use NAT64 is always forbidden
+		{"64:ff9b:1::101:101", true, false, false},                 // whatever the embedded address
+		{"64:ff9b:1:808:a9:fea9:fe01:101", true, false, false},     // /64 layout of 169.254.169.254
+		{"64:ff9b:1:ffff:ffff:ffff:ffff:ffff", true, false, false}, // end of the prefix
+		{"2002:a9fe:a9fe::", true, false, false},                   // 6to4 of 169.254.169.254
+		{"2002:a00:1::", true, true, false},                        // 6to4 of 10.0.0.1
+		{"2002:101:101::", true, true, true},                       // 6to4 of 1.1.1.1
 		// Private
 		{"10.0.0.1", true, true, false},
 		{"172.16.0.1", true, true, false},
