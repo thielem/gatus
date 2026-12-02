@@ -110,6 +110,7 @@ Have any feedback or questions? [Create a discussion](https://github.com/TwiN/ga
   - [Connectivity](#connectivity)
   - [Control API](#control-api)
     - [Pausing and resuming endpoints](#pausing-and-resuming-endpoints)
+    - [Muting and unmuting endpoints](#muting-and-unmuting-endpoints)
   - [Remote instances (EXPERIMENTAL)](#remote-instances-experimental)
 - [Deployment](#deployment)
   - [Docker](#docker)
@@ -3074,6 +3075,56 @@ The pause state of an endpoint that is removed from the configuration is deleted
 If the `control-api` configuration is removed, pause states are kept in the storage but ignored.
 
 
+#### Muting and unmuting endpoints
+Unlike pausing, muting an endpoint or external endpoint only silences its alerts: the endpoint keeps being evaluated,
+its results and uptime keep being stored, and the failure and success counters of its alerts keep counting, but no
+alert provider is called. This is useful when a failure is expected and should not be reported, e.g. while a parent
+host or a whole data center is known to be down, without losing the endpoint's monitoring data. Muting takes effect
+immediately, does not require a configuration reload, and does not affect any other endpoint.
+
+| Method | Path                               | Description                                                     |
+|:-------|:-----------------------------------|:----------------------------------------------------------------|
+| `POST` | `/api/v1/endpoints/{key}/mute`     | Mute the endpoint or external endpoint with the given key        |
+| `POST` | `/api/v1/endpoints/{key}/unmute`   | Unmute the endpoint or external endpoint with the given key      |
+| `GET`  | `/api/v1/endpoints/muted`          | List all muted endpoints                                        |
+
+```console
+$ curl -X POST -H "Authorization: Bearer $GATUS_CONTROL_API_TOKEN" https://status.example.org/api/v1/endpoints/core_blog-home/mute
+{"key":"core_blog-home","muted":true,"mutedAt":"2026-12-02T10:00:00Z"}
+$ curl -H "Authorization: Bearer $GATUS_CONTROL_API_TOKEN" https://status.example.org/api/v1/endpoints/muted
+[{"key":"core_blog-home","muted":true,"mutedAt":"2026-12-02T10:00:00Z"}]
+$ curl -X POST -H "Authorization: Bearer $GATUS_CONTROL_API_TOKEN" https://status.example.org/api/v1/endpoints/core_blog-home/unmute
+{"key":"core_blog-home","muted":false}
+```
+
+Both `mute` and `unmute` are idempotent: muting an endpoint that is already muted keeps its original `mutedAt`, and
+unmuting an endpoint that is not muted does nothing. Unknown keys return `404`, and a missing or invalid token returns `401`.
+
+While an endpoint is muted:
+- It is evaluated as usual, and its results are stored. For external endpoints, pushed results are stored and missed
+  heartbeats are recorded as usual.
+- The failure and success counters keep counting as usual, for regular endpoints, missed heartbeats and pushed results.
+- No alert provider is called: no alert is triggered, resolved or re-sent as a reminder, and alerts keep the triggered
+  state they had when the endpoint was muted.
+- `/api/v1/endpoints/statuses` and `/api/v1/endpoints/{key}/statuses` include `"muted": true` for the endpoint.
+
+Once an endpoint is unmuted, alerts are evaluated against the current counters starting with the next result:
+- If the endpoint is still failing and has reached the failure threshold of an alert that is not triggered, the alert
+  is triggered by the next failed result.
+- If an alert was triggered before the endpoint was muted and the endpoint recovered while muted, the next successful
+  result resolves the alert (and sends the resolved notification if `send-on-resolved` is enabled), provided the
+  success threshold is reached.
+- If an alert was triggered and the endpoint is still failing, reminders resume according to
+  `minimum-reminder-interval`.
+
+Muting and pausing are independent: an endpoint can be both paused and muted, resuming it does not unmute it, and
+unmuting it does not resume it. While paused, an endpoint is not evaluated regardless of whether it is muted.
+
+Unlike pause states, mute states are only kept in memory: they are lost when Gatus restarts, so whoever mutes endpoints
+should mute them again after a restart. They survive configuration reloads, except for endpoints that are removed from
+the configuration. If the `control-api` configuration is removed, all mute states are dropped.
+
+
 ### Remote instances (EXPERIMENTAL)
 This feature allows you to retrieve endpoint statuses from a remote Gatus instance.
 
@@ -3845,7 +3896,7 @@ Example: https://status.twin.sh/api/v1/endpoints/core_blog-home/statuses
 
 Gzip compression will be used if the `Accept-Encoding` HTTP header contains `gzip`.
 
-To pause and resume endpoints programmatically, see [Control API](#control-api).
+To pause, resume, mute and unmute endpoints programmatically, see [Control API](#control-api).
 
 The API will return a JSON payload with the `Content-Type` response header set to `application/json`.
 No such header is required to query the API.

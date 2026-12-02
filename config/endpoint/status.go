@@ -1,4 +1,4 @@
-// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+// Modified by Kestrel contributors, 2026: endpoint pause/resume and mute/unmute (control API).
 
 package endpoint
 
@@ -24,6 +24,9 @@ type Status struct {
 
 	// Paused is whether the endpoint has been paused through the control API
 	Paused bool `json:"paused,omitempty"`
+
+	// Muted is whether the alerts of the endpoint have been muted through the control API
+	Muted bool `json:"muted,omitempty"`
 
 	// Uptime information on the endpoint's uptime
 	//

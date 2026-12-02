@@ -1,4 +1,4 @@
-// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+// Modified by Kestrel contributors, 2026: endpoint pause/resume and mute/unmute (control API).
 
 package api
 
@@ -32,7 +32,7 @@ func EndpointStatuses(cfg *config.Config) fiber.Handler {
 				logr.Errorf("[api.EndpointStatuses] Failed to retrieve endpoint statuses: %s", err.Error())
 				return c.Status(500).SendString(err.Error())
 			}
-			markPausedEndpointStatuses(cfg, endpointStatuses)
+			markControlledEndpointStatuses(cfg, endpointStatuses)
 			// ALPHA: Retrieve endpoint statuses from remote instances
 			if endpointStatusesFromRemote, err := getEndpointStatusesFromRemoteInstances(cfg.Remote); err != nil {
 				logr.Errorf("[handler.EndpointStatuses] Silently failed to retrieve endpoint statuses from remote: %s", err.Error())
@@ -108,7 +108,7 @@ func EndpointStatus(cfg *config.Config) fiber.Handler {
 			return c.Status(404).SendString("not found")
 		}
 		endpointStatuses := []*endpoint.Status{endpointStatus}
-		markPausedEndpointStatuses(cfg, endpointStatuses)
+		markControlledEndpointStatuses(cfg, endpointStatuses)
 		output, err := json.Marshal(endpointStatuses[0])
 		if err != nil {
 			logr.Errorf("[api.EndpointStatus] Unable to marshal object to JSON: %s", err.Error())

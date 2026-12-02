@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint mute/unmute (control API).
+
 package watchdog
 
 import (
@@ -26,6 +28,9 @@ var (
 // Monitor loops over each endpoint and starts a goroutine to monitor each endpoint separately
 func Monitor(cfg *config.Config) {
 	ctx, cancelFunc = context.WithCancel(context.Background())
+	// Forget the mute state of endpoints that are no longer configured, or of all endpoints if the control API is no
+	// longer configured
+	pruneMutedEndpoints(cfg)
 	// Initialize semaphore based on concurrency configuration
 	if cfg.Concurrency == 0 {
 		// Unlimited concurrency - use a very high limit

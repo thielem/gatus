@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint mute/unmute (control API).
+
 package watchdog
 
 import (
@@ -15,6 +17,10 @@ import (
 // HandleAlerting takes care of alerts to resolve and alerts to trigger based on result success or failure
 func HandleAlerting(ep *endpoint.Endpoint, result *endpoint.Result, alertingConfig *alerting.Config) {
 	if alertingConfig == nil {
+		return
+	}
+	if IsEndpointMuted(ep.Key()) {
+		handleAlertingWhileMuted(ep, result)
 		return
 	}
 	if result.Success {
@@ -115,4 +121,27 @@ func handleAlertsToResolve(ep *endpoint.Endpoint, result *endpoint.Result, alert
 		}
 	}
 	ep.NumberOfFailuresInARow = 0
+}
+
+// handleAlertingWhileMuted keeps the failure and success counters of a muted endpoint up to date exactly like
+// handleAlertsToTrigger and handleAlertsToResolve would, without calling any alert provider and without changing
+// whether its alerts are triggered. Once the endpoint is unmuted, alerts are evaluated against these counters.
+func handleAlertingWhileMuted(ep *endpoint.Endpoint, result *endpoint.Result) {
+	if !result.Success {
+		ep.NumberOfSuccessesInARow = 0
+		ep.NumberOfFailuresInARow++
+		logr.Debugf("[watchdog.handleAlertingWhileMuted] Not handling alerts to trigger for endpoint with key=%s because it is muted", ep.Key())
+		return
+	}
+	ep.NumberOfSuccessesInARow++
+	ep.NumberOfFailuresInARow = 0
+	for _, endpointAlert := range ep.Alerts {
+		if endpointAlert.IsEnabled() && endpointAlert.Triggered {
+			// Persist NumberOfSuccessesInARow, so that the alert is resolved as expected once the endpoint is unmuted
+			if err := store.Get().UpsertTriggeredEndpointAlert(ep, endpointAlert); err != nil {
+				logr.Errorf("[watchdog.handleAlertingWhileMuted] Failed to update triggered endpoint alert for endpoint with key=%s: %s", ep.Key(), err.Error())
+			}
+		}
+	}
+	logr.Debugf("[watchdog.handleAlertingWhileMuted] Not handling alerts to resolve for endpoint with key=%s because it is muted", ep.Key())
 }

@@ -1,4 +1,4 @@
-// Modified by Kestrel contributors, 2026: endpoint pause/resume (control API).
+// Modified by Kestrel contributors, 2026: endpoint pause/resume and mute/unmute (control API).
 
 package api
 
@@ -95,6 +95,9 @@ func (a *API) createRouter(cfg *config.Config) *fiber.App {
 		unprotectedAPIRouter.Get("/v1/endpoints/paused", controlAPIAuthorization, PausedEndpoints)
 		unprotectedAPIRouter.Post("/v1/endpoints/:key/pause", controlAPIAuthorization, PauseEndpoint(cfg))
 		unprotectedAPIRouter.Post("/v1/endpoints/:key/resume", controlAPIAuthorization, ResumeEndpoint(cfg))
+		unprotectedAPIRouter.Get("/v1/endpoints/muted", controlAPIAuthorization, MutedEndpoints)
+		unprotectedAPIRouter.Post("/v1/endpoints/:key/mute", controlAPIAuthorization, MuteEndpoint(cfg))
+		unprotectedAPIRouter.Post("/v1/endpoints/:key/unmute", controlAPIAuthorization, UnmuteEndpoint(cfg))
 	}
 	// SPA
 	app.Get("/", SinglePageApplication(cfg.UI))

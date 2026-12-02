@@ -1,3 +1,5 @@
+// Modified by Kestrel contributors, 2026: endpoint mute/unmute (control API).
+
 package api
 
 import (
@@ -129,23 +131,28 @@ func sendEndpointPauseState(c *fiber.Ctx, key string) error {
 	return c.Status(200).JSON(state)
 }
 
-// markPausedEndpointStatuses sets the Paused field of each endpoint status whose endpoint is paused.
+// markControlledEndpointStatuses sets the Paused and Muted fields of each endpoint status whose endpoint is paused or
+// muted.
 //
 // Because endpoint statuses may be shared with the storage's cache, a copy of the status is created rather than
 // modifying the status in place.
-func markPausedEndpointStatuses(cfg *config.Config, endpointStatuses []*endpoint.Status) {
+func markControlledEndpointStatuses(cfg *config.Config, endpointStatuses []*endpoint.Status) {
 	if cfg.ControlAPI == nil || len(endpointStatuses) == 0 {
 		return
 	}
 	pausedEndpoints, err := store.Get().GetPausedEndpoints()
 	if err != nil {
-		logr.Errorf("[api.markPausedEndpointStatuses] Failed to retrieve paused endpoints: %s", err.Error())
-		return
+		logr.Errorf("[api.markControlledEndpointStatuses] Failed to retrieve paused endpoints: %s", err.Error())
+		pausedEndpoints = nil
 	}
+	mutedEndpoints := watchdog.GetMutedEndpoints()
 	for i, endpointStatus := range endpointStatuses {
-		if _, paused := pausedEndpoints[endpointStatus.Key]; paused {
+		_, paused := pausedEndpoints[endpointStatus.Key]
+		_, muted := mutedEndpoints[endpointStatus.Key]
+		if paused || muted {
 			endpointStatusCopy := *endpointStatus
-			endpointStatusCopy.Paused = true
+			endpointStatusCopy.Paused = paused
+			endpointStatusCopy.Muted = muted
 			endpointStatuses[i] = &endpointStatusCopy
 		}
 	}
